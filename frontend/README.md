@@ -12,7 +12,7 @@ React 19 + Vite SPA. See the repo-level [`README.md`](../README.md) and [`docs/`
 - `npm run build` — production build (`build:debug` adds sourcemaps); the container image runs this production build and serves it via nginx, which proxies `/api/` and `/lti/`
 - `npm run preview`
 
-Requires Node.js >= 20.19 or >= 22.12 (Vite 8). Under Node 20.17, Vitest currently fails to start workers with an `html-encoding-sniffer`/`@exodus/bytes` `ERR_REQUIRE_ESM` error.
+Requires Node.js 26+ (declared in `package.json` `engines`; CI and container builds use Node 26). Vite 8 itself supports Node >= 20.19 / 22.12 / 24+, and local `npm test` passes under Node 26.15.1.
 
 ## Behavior notes
 

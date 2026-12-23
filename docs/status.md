@@ -1,15 +1,15 @@
 # Status
 
-**Snapshot:** 2026-12-23 · working tree (uncommitted security/LTI hardening, GHCR/CI packaging, docs; branch `main`) · 61 Vitest tests written (last pass 2026-11-20); frontend lint/build pass; backend syntax compiles; LTI Phase 0/1 implemented and hardened with Saltire defaults, smoke-tested only with a synthetic launch; `/db` and LTI schemas auto-created, not migration-managed.
+**Snapshot:** 2026-12-23 · working tree (uncommitted Node 26/action-version update; branch `main`) · 61 Vitest tests pass on Node 26.15.1 (2026-12-23); frontend lint/build pass; backend syntax compiles; LTI Phase 0/1 implemented and hardened with Saltire defaults, smoke-tested only with a synthetic launch; `/db` and LTI schemas auto-created, not migration-managed.
 Update this file whenever work lands. Add a dated line under “Log”, and do not remove unresolved items without exercising the real path.
 
 ## Verified this snapshot
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Frontend lint | `npm run lint` (in `frontend/`) | **Passes** (2026-12-16) — 0 errors |
-| Frontend build | `npm run build` (in `frontend/`) | **Passes** (2026-12-16) — 554.30 kB JS (173.44 kB gzip), chunk-size warning |
-| Frontend tests | `npm test` (in `frontend/`) | Last pass **2026-11-20** — 17 files, 61 tests. 2026-12-16 run failed before tests started: Node 20.17 + `html-encoding-sniffer`/`@exodus/bytes` `ERR_REQUIRE_ESM` worker error; use Node >= 20.19 or >= 22.12 |
+| Frontend lint | `npm run lint` (in `frontend/`) | **Passes** (2026-12-23 on Node 26.15.1) — 0 errors |
+| Frontend build | `npm run build` (in `frontend/`) | **Passes** (2026-12-23 on Node 26.15.1) — 554.30 kB JS (173.44 kB gzip), chunk-size warning |
+| Frontend tests | `npm test` (in `frontend/`) | **Passes** (2026-12-23 on Node 26.15.1) — 17 files, 61 tests. Previously failed to start workers under Node 20.17 (`html-encoding-sniffer`/`@exodus/bytes` `ERR_REQUIRE_ESM`) |
 | Backend syntax | `py -m py_compile main.py db.py lti.py` | **Passes** (2026-12-16) |
 | Backend import | `$env:DECKSTERITY_SECRET_KEY='dev-only'; py -c "import main"` (in `backend/app/`) | Last pass **2026-11-20**; not re-run on 2026-12-16 (`uvicorn` not installed in active Python env) |
 | Backend runtime / `/db` | curl or TestClient | Passed **2026-11-20** — schema auto-created; admin setup and login 200. Not re-run after JWT expiry/bootstrap/DB-config changes |
@@ -29,7 +29,7 @@ Dev persistence, `addCard`, direct `/study/:id`, and production API mapping are 
 - `/lti` + `/api/me`: LTI 1.3 Phase 0/1 (JWKS, OIDC login, launch validation, role upsert, session + CSRF cookies, `/api/me`). Defaults to Saltire's test platform. Auto-creates LTI tables.
 - Dev seed data for three medical courses.
 - Podman stack for frontend/backend/Postgres; compose requires `.env` secrets. nginx now proxies both `/api/` and `/lti/` and forwards `X-Forwarded-Proto`/`X-Forwarded-For`; container re-verification pending.
-- CI workflow (frontend lint/test/build on Node 24, backend compile/import + smoke against Postgres 15, container build check) and GHCR publish workflow (`ghcr.io/<owner>/<repo>-backend` / `-frontend`, on `main`/`v*` tags/manual). Not yet run on GitHub.
+- CI workflow (frontend lint/test/build on Node 26, backend compile/import + smoke against Postgres 15, container build check) and GHCR publish workflow (`ghcr.io/<owner>/<repo>-backend` / `-frontend`, on `main`/`v*` tags/manual). Actions use current Node 24 runtimes (`checkout@v7`, `setup-node@v7`, `setup-python@v7`, Docker actions v4/v6/v7); green run after the 2026-12-23 upgrade pending.
 - Production compose (`podman-compose.prod.yml`) pulls GHCR images, keeps Postgres/backend internal, mounts the LTI key read-only, and binds the frontend to loopback for a host TLS reverse proxy.
 - Security cleanup: `.env.example`, gitignored `.env`/`secrets/`, local LTI key in `secrets/lti_private_key.pem` (previously untracked `rsa.txt`).
 
@@ -59,7 +59,7 @@ Severity: P0 = blocks running/security-critical, P1 = core feature broken, P2 = 
 | 11 | Prod stats now unwrap the Axios response; unit-tested with a mocked API, not exercised against a running backend | `store.js:216-229`, `CourseCard.jsx:9-14` |
 | 12 | Prod dashboard shows only the backend `default` deck; seed courses are dev-only and there is no course creation/join UI | `model.py:221`, `store.js:37-64` |
 | 13 | Auth is a localStorage mock in dev; prod fetches `/api/me` but uses only user identity and discards permissions/context. No UI logout/account page wired to `/lti/logout` | `AuthProvider.jsx`, `AccountMenu.jsx`, `api.js` |
-| 14 | CI workflow added 2026-12-23 (frontend Node 24, backend smoke against Postgres, container build); not yet run on GitHub. Local `npm test` still fails to start workers under Node 20.17 (needs Node >= 20.19 / 22.12) | `.github/workflows/ci.yml`, `npm test` |
+| 14 | CI exists; actions upgraded 2026-12-23 to `checkout@v7`, `setup-node@v7`, `setup-python@v7`, Docker actions v4/v6/v7 (Node 24 action runtimes) after a GitHub Node 20 deprecation warning. Workflow frontend uses Node 26; a green Actions run after the upgrade is still unverified | `.github/workflows/ci.yml`, `.github/workflows/publish.yml` |
 
 ### P2 — correctness/robustness
 
@@ -99,13 +99,13 @@ Claim areas here before parallel work:
 | Security hardening | this session | Secrets moved/env-only config, JWT expiry, bootstrap admin, LTI allowlist/azp/version, CSRF middleware; syntax checked, runtime unverified |
 | Infra (compose, nginx, env, CI) | this session | Local compose requires `.env`; nginx `/api` + `/lti` + headers added; production compose + CI/GHCR workflows added 2026-12-23; first Actions run and deployment pending |
 | Persistence/auth unification | unclaimed | Not started |
-| Frontend refactor/tests | this session | 61 tests; lint/build pass; Vitest run blocked under Node 20.17; runtime untested |
+| Frontend refactor/tests | this session | 61 tests pass on Node 26.15.1 (2026-12-23); lint/build pass; runtime untested |
 | Frontend data layer fixes | this session | Unit/component-tested; runtime untested |
 | LTI integration | this session | Phase 0/1 implemented + hardened (Saltire defaults); synthetic smoke test only; local testing and Saltire/Canvas verification pending |
 
 ## Next steps (recommended order)
 
-1. **Push and run CI/publish:** commit the pending changes, push to `main` (or run workflows manually), verify frontend/backend/container jobs pass, then confirm both images appear in GHCR. Add a minimal `pytest` suite with synthetic `id_token`s (roles, bad signature/nonce/state/deployment/target_link/azp/version, CSRF header, JWT expiry, bootstrap admin) and run it against `/db` + LTI tables in Postgres. Fix the Node version so local `npm test` runs again.
+1. **Push and run CI/publish:** push the action-version/Node 26 update and verify the frontend/backend/container jobs pass with no Node 20 runtime warning, then confirm both images appear in GHCR. Add a minimal `pytest` suite with synthetic `id_token`s (roles, bad signature/nonce/state/deployment/target_link/azp/version, CSRF header, JWT expiry, bootstrap admin) and run it against `/db` + LTI tables in Postgres.
 2. **Deploy to the team server:** follow README's GHCR section (`podman-compose.prod.yml`, server `.env`, stable LTI key, TLS reverse proxy on the domain), then verify `/lti/jwks`, `/api/me` 401, and launch URLs through the public HTTPS domain.
 3. **Verify in Saltire, then Canvas:** set `LTI_PUBLIC_BASE_URL`/`LTI_APP_BASE_URL`, HTTPS + `LTI_COOKIE_SECURE`, test Teacher/TA/Student launches, logout, and state replay.
 4. **Enable local LTI testing:** add a dev-only launch/session bypass (gated by env) and/or local mock platform; let Vite dev consume `/api/me` (or use the production-style build); start Postgres via a `run.ps1` flag or document `podman compose up card_db`; verify container `/lti/` proxy.
@@ -138,3 +138,4 @@ Claim areas here before parallel work:
 - **2026-12-16** — Security hardening: `/db` JWTs now include `iat`/`exp` (default 60 min, `JWT_TTL_MINUTES`) and decode requires them; `/db/users/admin/setup` is bootstrap-only (403 once a GlobalAdmin exists); removed hardcoded `user`/`password` Postgres fallback (now `DATABASE_URL` or `POSTGRES_*` env); LTI login enforces an exact `target_link_uri` allowlist, launch requires `version=1.3.0`, checks `azp` for multi-audience tokens, uses stored platform URLs, and enforces `X-CSRF-Token` against the session on mutating `/api/*` calls. `py_compile` and `npm run lint`/`build` pass; backend import/runtime not re-verified in current env; endpoint paths not yet exercised.
 - **2026-12-16** — Updated all markdown docs (`AGENTS.md`, `README.md`, `frontend/README.md`, `docs/architecture.md`, `docs/api.md`, `docs/status.md`, `docs/lti-canvas.md`) to match the code: LTI Phase 0/1 + hardening, env-only config, security changes, current issues/next steps.
 - **2026-12-23** — Added GitHub Actions workflows (`.github/workflows/ci.yml`: frontend lint/test/build on Node 24, backend compile/import/smoke against Postgres 15, container build check; `.github/workflows/publish.yml`: GHCR publish of `ghcr.io/<owner>/<repo>-backend`/`-frontend` on `main`, `v*` tags, manual dispatch). Frontend image now builds `npm run build` (not debug) with a `/healthz` check; backend image runs non-root with a healthcheck. nginx proxies `/lti/` and forwards `X-Forwarded-Proto`/`X-Forwarded-For`. Added `podman-compose.prod.yml` pulling GHCR images with loopback-only frontend port, internal DB/backend, restart policies, healthchecks, and read-only LTI key mount; `.env.example`, `.dockerignore` secret exclusions, and docs updated. Workflows and prod stack not yet run/pulled.
+- **2026-12-23** — Upgraded GitHub Actions to current majors (`actions/checkout@v7`, `actions/setup-node@v7`, `actions/setup-python@v7`, `docker/setup-buildx-action@v4`, `docker/login-action@v4`, `docker/metadata-action@v6`, `docker/build-push-action@v7`) to clear the Node 20 action-runtime deprecation warning. Set frontend CI and Docker build to Node 26, added `"engines": {"node": ">=26"}` to `frontend/package.json`/lockfile, and updated docs. Verified `npm test` (61 tests), `npm run lint`, and `npm run build` pass on Node 26.15.1 / npm 11.21.3.

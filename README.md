@@ -47,7 +47,7 @@ docs/
 
 ## Requirements
 
-- Node.js 20.19+ or 22.12+ and npm (Vite 8)
+- Node.js 26+ and npm (Vite 8; CI and the frontend image use Node 26)
 - Python 3 with `backend/requirements.txt`
 - Postgres 15 for `/db` and LTI tables
 - Podman + Podman Compose for the container stack (optional)
@@ -99,7 +99,7 @@ GitHub Actions publishes images on pushes to `main`, `v*` tags, and manual dispa
 
 Image names use the lowercase `owner/repo`. Tags are the branch/tag name, `sha-<short>`, and `latest` (default branch only). `GITHUB_TOKEN` with `packages: write` is used; no extra registry secret is required. Enable Actions for the repository and ensure workflow package permissions are allowed. If the repository (or package) is private, the server must authenticate to GHCR before pulling, e.g. `podman login ghcr.io` with a token that has `read:packages`.
 
-CI (`.github/workflows/ci.yml`) runs on pushes to `main`, pull requests, and manual dispatch: frontend lint/test/build (Node 24), backend compile/import plus a smoke run against a Postgres 15 service, and a Docker build check for both images.
+CI (`.github/workflows/ci.yml`) runs on pushes to `main`, pull requests, and manual dispatch: frontend lint/test/build (Node 26), backend compile/import plus a smoke run against a Postgres 15 service, and a Docker build check for both images. Actions use current Node 24 runtimes (`actions/checkout@v7`, `setup-node@v7`, `setup-python@v7`, and Docker actions v4/v6/v7).
 
 ### Deploy on the team server
 
@@ -183,7 +183,7 @@ Actual routes (see [`docs/api.md`](docs/api.md) for request/response details):
 ```bash
 cd frontend
 npm run dev         # dev server
-npm test            # Vitest (requires Node >= 20.19 / 22.12)
+npm test            # Vitest (Node 26)
 npm run lint
 npm run build
 ```
