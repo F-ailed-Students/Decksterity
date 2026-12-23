@@ -9,7 +9,7 @@ React 19 + Vite SPA. See the repo-level [`README.md`](../README.md) and [`docs/`
 - `npm test` — Vitest/jsdom/Testing Library
 - `npm run test:watch`
 - `npm run lint`
-- `npm run build` — production build (`build:debug` adds sourcemaps)
+- `npm run build` — production build (`build:debug` adds sourcemaps); the container image runs this production build and serves it via nginx, which proxies `/api/` and `/lti/`
 - `npm run preview`
 
 Requires Node.js >= 20.19 or >= 22.12 (Vite 8). Under Node 20.17, Vitest currently fails to start workers with an `html-encoding-sniffer`/`@exodus/bytes` `ERR_REQUIRE_ESM` error.

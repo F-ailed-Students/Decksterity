@@ -10,8 +10,8 @@ Spaced-repetition flashcard app using FSRS scheduling: React 19 + Vite SPA, Fast
   - `/api` — in-memory prototype (`model.py`): decks, cards, FSRS review engine, stats; data resets on restart; no auth.
   - `/db` — Postgres accounts/cards (`db.py`): Argon2 passwords, HS256 JWTs with `exp`, role hierarchy; not used by the UI.
   - `/lti` + `/api/me` — LTI 1.3 Phase 0/1 (`lti.py`): JWKS, OIDC login initiation, signed launch validation, user/context/role upsert, session + CSRF cookies, `/api/me`.
-- **Not done yet**: LTI progress persistence per user, NRPS roster, AGS grade passback, Deep Linking, course/deck creation UI, backend tests, CI, schema migrations. Schemas for `/db` and LTI tables are auto-created at startup.
-- **LTI testing**: default registration is the Saltire test platform; only a synthetic signed launch has been exercised. Not yet verified in Saltire or Canvas. Full local LTI testing still needs Postgres and a production-style frontend build.
+- **Not done yet**: LTI progress persistence per user, NRPS roster, AGS grade passback, Deep Linking, course/deck creation UI, backend test suite, schema migrations. Schemas for `/db` and LTI tables are auto-created at startup. CI and GHCR image publish workflows are defined in `.github/workflows/`; their first GitHub run is still pending.
+- **LTI testing**: default registration is the Saltire test platform; only a synthetic signed launch has been exercised. Not yet verified in Saltire or Canvas. For remote LTI testing, deploy the GHCR images to the team server behind HTTPS (see [Container images and server deployment](#container-images-and-server-deployment-ghcr)).
 - Details and known issues: [`docs/status.md`](docs/status.md), [`docs/api.md`](docs/api.md), [`docs/architecture.md`](docs/architecture.md), [`docs/lti-canvas.md`](docs/lti-canvas.md). `Specification.txt` is the older aspirational spec.
 
 ## Project structure
@@ -34,8 +34,12 @@ frontend/
     components/   shared UI + flashcards
     logic/, hooks/
     seed.js       dev demo courses/cards
-  nginx.conf      SPA fallback + /api proxy (no /lti proxy yet)
+  nginx.conf      SPA fallback + /api and /lti proxies
+.github/workflows/
+  ci.yml          lint/test/build, backend import + smoke, container build check
+  publish.yml     build and push backend/frontend images to GHCR
 podman-compose.yml
+podman-compose.prod.yml  server stack pulling GHCR images
 run.ps1
 .env.example      env template (copy to .env; never commit .env)
 docs/
@@ -71,22 +75,72 @@ cd ..
 
 `run.ps1` does not start Postgres. The dev frontend uses localStorage and does not call the backend. To exercise `/db` or `/lti` against a host-run backend, start Postgres (e.g. `podman compose up -d card_db`) and set `DATABASE_URL` or `POSTGRES_USER` + `POSTGRES_PASSWORD` (optional `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`). There is no hardcoded fallback credential.
 
-## Podman stack
+## Podman stack (local)
 
 ```bash
 cp .env.example .env   # set DECKSTERITY_SECRET_KEY and POSTGRES_PASSWORD
-podman compose up --build --force-recreate --detach
+podman compose -f podman-compose.yml up --build --force-recreate --detach
 ```
 
 - Frontend: `http://localhost:3000`
 - API: `http://localhost:8000`
 - Postgres: `localhost:5432`
 
-`podman-compose.yml` reads secrets from the environment/`.env`; compose refuses to start if `DECKSTERITY_SECRET_KEY` or `POSTGRES_PASSWORD` is unset. nginx proxies `/api/` to `card_backend`; `/lti/` is not proxied yet (add a location block before testing LTI through the container stack).
+`podman-compose.yml` builds the images locally and reads secrets from the environment/`.env`; compose refuses to start if `DECKSTERITY_SECRET_KEY` or `POSTGRES_PASSWORD` is unset. nginx proxies `/api/` and `/lti/` to `card_backend`. The local stack mounts `./secrets` read-only at `/run/secrets`; if `secrets/lti_private_key.pem` is missing, the backend warns and uses an ephemeral key.
 
-Stop with `podman-compose -f podman-compose.yml down`.
+Stop with `podman compose -f podman-compose.yml down`.
+
+## Container images and server deployment (GHCR)
+
+GitHub Actions publishes images on pushes to `main`, `v*` tags, and manual dispatch (`.github/workflows/publish.yml`):
+
+- `ghcr.io/<owner>/<repo>-backend`
+- `ghcr.io/<owner>/<repo>-frontend`
+
+Image names use the lowercase `owner/repo`. Tags are the branch/tag name, `sha-<short>`, and `latest` (default branch only). `GITHUB_TOKEN` with `packages: write` is used; no extra registry secret is required. Enable Actions for the repository and ensure workflow package permissions are allowed. If the repository (or package) is private, the server must authenticate to GHCR before pulling, e.g. `podman login ghcr.io` with a token that has `read:packages`.
+
+CI (`.github/workflows/ci.yml`) runs on pushes to `main`, pull requests, and manual dispatch: frontend lint/test/build (Node 24), backend compile/import plus a smoke run against a Postgres 15 service, and a Docker build check for both images.
+
+### Deploy on the team server
+
+1. Generate the stable LTI RSA key locally (see [Configuration](#configuration)), copy `secrets/lti_private_key.pem` to the server's `secrets/lti_private_key.pem`, and create the server `.env` from `.env.example`.
+2. Set server values in `.env`:
+
+   ```dotenv
+   GHCR_IMAGE_PREFIX=ghcr.io/your-org/your-repo
+   IMAGE_TAG=latest
+   DECKSTERITY_SECRET_KEY=<long random value>
+   POSTGRES_PASSWORD=<strong password>
+   LTI_PUBLIC_BASE_URL=https://lti.example.edu
+   LTI_APP_BASE_URL=https://lti.example.edu
+   LTI_COOKIE_SECURE=true
+   ```
+
+   Put the public HTTPS origin (your domain) in both `LTI_PUBLIC_BASE_URL` and `LTI_APP_BASE_URL`. Keep `LTI_ALLOWED_TARGET_LINK_URIS` unset to default to `<LTI_PUBLIC_BASE_URL>/lti/launch`, or set it if Saltire/Canvas uses a different target link URI.
+
+3. Place a TLS-terminating reverse proxy (Caddy, nginx, Traefik, etc.) in front of the frontend container. `podman-compose.prod.yml` binds the frontend to `127.0.0.1:${FRONTEND_PORT:-3000}` by default; the proxy should send `Host` and `X-Forwarded-Proto: https` to it. Only `/` (SPA, `/api/`, `/lti/`) is served; Postgres and the backend are not published to the host.
+
+4. Pull and start (or update) the stack:
+
+   ```bash
+   podman compose -f podman-compose.prod.yml pull
+   podman compose -f podman-compose.prod.yml up -d
+   ```
+
+   Update by changing `IMAGE_TAG` (for example to `sha-<short>`) or keeping `latest` and re-running pull + up. Postgres data lives in the `db_data` volume.
+
+5. Register the platform developer key / tool URLs against your domain:
+   - OIDC login initiation: `https://lti.example.edu/lti/login`
+   - Launch / target link URI: `https://lti.example.edu/lti/launch`
+   - JWKS: `https://lti.example.edu/lti/jwks`
+
+   `podman-compose.prod.yml` defaults to the Saltire test registration values in `.env.example`; override `LTI_ISSUER`, `LTI_CLIENT_ID`, `LTI_DEPLOYMENT_ID`, `LTI_OIDC_AUTH_URL`, `LTI_TOKEN_URL`, and `LTI_JWKS_URL` in `.env` for another platform. Put the server's `LTI_PRIVATE_KEY_HOST_PATH` in `.env` if the key is not at `./secrets/lti_private_key.pem`.
+
+The production stack passes the LTI secret only as a read-only mount at `/run/secrets/lti_private_key.pem`; `.env` and `secrets/` remain gitignored and are excluded from Docker build contexts.
 
 ## Configuration
+
+ENV variables:
 
 | Variable | Purpose |
 | --- | --- |
@@ -102,6 +156,9 @@ Stop with `podman-compose -f podman-compose.yml down`.
 | `LTI_COOKIE_SECURE` | Force `Secure` cookies (otherwise inferred from an https `LTI_PUBLIC_BASE_URL`) |
 | `LTI_ALLOWED_TARGET_LINK_URIS` | Comma-separated exact allowed `target_link_uri` values (default `<LTI_PUBLIC_BASE_URL>/lti/launch`) |
 | `LTI_ISSUER`, `LTI_CLIENT_ID`, `LTI_DEPLOYMENT_ID`, `LTI_OIDC_AUTH_URL`, `LTI_TOKEN_URL`, `LTI_JWKS_URL` | Platform registration (defaults are Saltire's test platform) |
+| `GHCR_IMAGE_PREFIX`, `IMAGE_TAG` | GHCR image prefix (`ghcr.io/<owner>/<repo>`) and tag used by `podman-compose.prod.yml` |
+| `FRONTEND_BIND`, `FRONTEND_PORT` | Host bind address/port for the production frontend container (defaults `127.0.0.1:3000`) |
+| `LTI_PRIVATE_KEY_HOST_PATH` | Host path to the LTI private key mounted by `podman-compose.prod.yml` |
 
 Generate a local LTI signing key:
 

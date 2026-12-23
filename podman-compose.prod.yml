@@ -1,0 +1,56 @@
+version: "3.9"
+
+services:
+  card_db:
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
+      POSTGRES_DB: ${POSTGRES_DB:-mydb}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-user} -d ${POSTGRES_DB:-mydb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  card_backend:
+    image: ${GHCR_IMAGE_PREFIX:?Set GHCR_IMAGE_PREFIX in .env (e.g. ghcr.io/your-org/decksterity)}-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      card_db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@card_db:5432/${POSTGRES_DB:-mydb}
+      DECKSTERITY_SECRET_KEY: ${DECKSTERITY_SECRET_KEY:?Set DECKSTERITY_SECRET_KEY in .env (see .env.example)}
+      JWT_TTL_MINUTES: ${JWT_TTL_MINUTES:-60}
+      LTI_PUBLIC_BASE_URL: ${LTI_PUBLIC_BASE_URL:?Set LTI_PUBLIC_BASE_URL to the public HTTPS origin}
+      LTI_APP_BASE_URL: ${LTI_APP_BASE_URL:?Set LTI_APP_BASE_URL to the public HTTPS origin}
+      LTI_COOKIE_SECURE: ${LTI_COOKIE_SECURE:-true}
+      LTI_KEY_ID: ${LTI_KEY_ID:-decksterity-key-1}
+      LTI_PRIVATE_KEY_PATH: /run/secrets/lti_private_key.pem
+      LTI_SESSION_TTL_MINUTES: ${LTI_SESSION_TTL_MINUTES:-60}
+      LTI_STATE_TTL_MINUTES: ${LTI_STATE_TTL_MINUTES:-10}
+      LTI_ALLOWED_TARGET_LINK_URIS: "${LTI_ALLOWED_TARGET_LINK_URIS:-}"
+      LTI_ISSUER: ${LTI_ISSUER:-https://saltire.lti.app/platform}
+      LTI_CLIENT_ID: ${LTI_CLIENT_ID:-saltire.lti.app}
+      LTI_DEPLOYMENT_ID: ${LTI_DEPLOYMENT_ID:-cLWwj9cbmkSrCNsckEFBmA}
+      LTI_OIDC_AUTH_URL: ${LTI_OIDC_AUTH_URL:-https://saltire.lti.app/platform/auth}
+      LTI_TOKEN_URL: ${LTI_TOKEN_URL:-https://saltire.lti.app/platform/token/sff5e0275b663ff047b3ce00a7cdd54d9}
+      LTI_JWKS_URL: ${LTI_JWKS_URL:-https://saltire.lti.app/platform/jwks/sff5e0275b663ff047b3ce00a7cdd54d9}
+    volumes:
+      - ${LTI_PRIVATE_KEY_HOST_PATH:-./secrets/lti_private_key.pem}:/run/secrets/lti_private_key.pem:ro
+
+  card_frontend:
+    image: ${GHCR_IMAGE_PREFIX:?Set GHCR_IMAGE_PREFIX in .env (e.g. ghcr.io/your-org/decksterity)}-frontend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      card_backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_BIND:-127.0.0.1}:${FRONTEND_PORT:-3000}:80"
+
+volumes:
+  db_data:

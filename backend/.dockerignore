@@ -2,3 +2,9 @@ __pycache__/
 *.py[cod]
 .venv/
 .git/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+secrets/

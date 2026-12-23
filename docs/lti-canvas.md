@@ -714,7 +714,7 @@ Current state (2026-12-16):
 
 - `AuthProvider` is a localStorage mock in Vite dev (`import.meta.env.DEV`); in production builds it calls `GET /api/me` once and hydrates only the user. `permissions` and `context` are ignored, and no UI is gated on server permissions.
 - `api.js` attaches the `decksterity_csrf` cookie as `X-CSRF-Token` on mutating requests and `withCredentials: true`. In dev it still uses absolute `http://localhost:8000/api`, bypassing the Vite proxy.
-- `vite.config.js` proxies `/api` and `/lti` to `http://localhost:8000`. `nginx.conf` proxies `/api/` only; `/lti/` is not proxied yet for the container stack.
+- `vite.config.js` proxies `/api` and `/lti` to `http://localhost:8000`. `nginx.conf` serves the production build, proxies both `/api/` and `/lti/` to `card_backend`, and exposes `/healthz` for container health checks.
 - `/lti/logout` exists but is not linked from the UI (`AccountMenu` still links to `/login`).
 
 Target:
@@ -748,7 +748,7 @@ Target:
 
 Current testing state (2026-12-16): the default registration in `lti.py` points at Saltire's test platform (`https://saltire.lti.app/platform`, client `saltire.lti.app`). Only a synthetic signed launch + `/api/me` was exercised (2026-11-20, before the 2026-12-16 hardening). Local end-to-end testing is not wired up yet: `lti.py` needs Postgres (`DATABASE_URL` or `POSTGRES_*`), `run.ps1` does not start it, Vite dev never calls `/api/me`, nginx does not proxy `/lti/`, and there is no mock platform or dev launch bypass. Backend tests do not exist yet.
 
-Canvas cannot reach `localhost`. Use a staging HTTPS host or a tunnel (Cloudflare Tunnel, ngrok, etc.) and register that exact URL. For local-only testing, either run a local mock LTI platform with its own RSA keypair or add an env-gated dev launch endpoint; keep both out of production.
+Canvas cannot reach `localhost`. Use a staging HTTPS host or a tunnel (Cloudflare Tunnel, ngrok, etc.) and register that exact URL. The repo's remote path is GHCR images (`ghcr.io/<owner>/<repo>-backend`/`-frontend` from `.github/workflows/publish.yml`) deployed with `podman-compose.prod.yml` on the team server behind a TLS reverse proxy; set `LTI_PUBLIC_BASE_URL` and `LTI_APP_BASE_URL` to the public `https://<domain>`, `LTI_COOKIE_SECURE=true`, and mount the stable LTI key. For local-only testing, either run a local mock LTI platform with its own RSA keypair or add an env-gated dev launch endpoint; keep both out of production. The GHCR workflows and prod compose file were added 2026-12-23 and are not yet run/deployed.
 
 Minimum test course:
 

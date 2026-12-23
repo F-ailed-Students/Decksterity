@@ -34,9 +34,12 @@ LTI 1.3 Phase 0/1 exists in `backend/app/lti.py` with Saltire defaults as the re
 | --- | --- | --- | --- |
 | Vite dev (`npm run dev`) | Vite dev server, default `:5173` | Optional; only needed for prod-style API/LTI calls | Needed for `/db` and `/lti` |
 | Local backend (`run.ps1` / `python main.py`) | `npm run dev` on `:5173` | `:8000` | Not started by `run.ps1`; needs `DATABASE_URL` or `POSTGRES_*` |
-| Compose | nginx `:3000` → `:80` | `:8000` | `card_db:5432` (`:5432` published) |
+| Compose (local) | nginx `:3000` → `:80` | `:8000` | `card_db:5432` (`:5432` published) |
+| Compose (server/GHCR) | nginx bound to `127.0.0.1:3000` behind host TLS proxy | internal `card_backend:8000` | internal `card_db:5432` |
 
-The Podman stack builds and runs with `podman compose up --build --force-recreate --detach` (verified 2026-11-20). Since 2026-12-16, `DECKSTERITY_SECRET_KEY` and `POSTGRES_PASSWORD` are required from `.env`/environment and are no longer committed in `podman-compose.yml`; the stack needs re-verification with `.env`. nginx proxies `/api/` to `card_backend` but has no `/lti/` location yet, so LTI endpoints are not reachable through the container frontend. CORS is limited to `http://localhost:5173` and `http://127.0.0.1:5173`.
+The local Podman stack builds and runs with `podman compose -f podman-compose.yml up --build --force-recreate --detach` (last verified 2026-11-20, before the 2026-12-16/23 changes). `DECKSTERITY_SECRET_KEY` and `POSTGRES_PASSWORD` are required from `.env`/environment and are not committed. nginx proxies `/api/` and `/lti/` to `card_backend` and forwards `Host`/`X-Real-IP`/`X-Forwarded-For`/`X-Forwarded-Host`/`X-Forwarded-Proto`; runtime re-verification is pending. CORS is limited to `http://localhost:5173` and `http://127.0.0.1:5173`.
+
+GitHub Actions `.github/workflows/publish.yml` builds both Dockerfiles and pushes `ghcr.io/<owner>/<repo>-backend` and `-frontend` on pushes to `main`, `v*` tags, and manual dispatch using `GITHUB_TOKEN` (`packages: write`). `.github/workflows/ci.yml` runs frontend lint/test/build (Node 24), backend compile/import + smoke against Postgres 15, and a container build check. `podman-compose.prod.yml` pulls those GHCR images for the team server: Postgres/backend stay internal, the LTI key is mounted read-only at `/run/secrets/lti_private_key.pem`, and the frontend binds loopback for a TLS-terminating reverse proxy. Workflows and the prod stack have not yet been exercised on GitHub or a server.
 
 ## Backend
 
@@ -172,7 +175,7 @@ Principles:
 - Security: CORS allowlist (localhost 5173), CSRF double-submit header for mutating `/api/*` when an LTI session cookie is present, JWT expiry on `/db`, bootstrap-only admin setup, no rate limiting, no `/api` auth. `/lti/login` uses an exact target-link allowlist; `/lti/launch` validates signature/alg/iss/aud/azp/nonce/deployment/version/message type/target link.
 - Errors: `/api` raises `HTTPException` with `detail`; the frontend often logs and swallows. Standardize one error envelope if the API is rewritten.
 - Observability: `print()` pool logs remain in the backend; frontend course/card debug logs were removed, with `console.error` left on error paths. Do not add PII/token logging.
-- Testing: frontend Vitest/jsdom tests cover logic, dev store, production store mapping, and page/component flows (61 tests; last pass 2026-11-20; Node 20.17 currently fails jsdom worker startup). There is no CI or backend test suite; use FastAPI `TestClient` or curl for backend changes. `py_compile` passes on the modified backend files; runtime endpoints not yet re-exercised.
+- Testing: frontend Vitest/jsdom tests cover logic, dev store, production store mapping, and page/component flows (61 tests; last pass 2026-11-20; Node 20.17 currently fails jsdom worker startup). CI workflows were added 2026-12-23 but have not run on GitHub; there is still no backend test suite. Use FastAPI `TestClient` (needs `httpx`, not installed) or curl for backend changes. `py_compile` passes on the modified backend files; runtime endpoints not yet re-exercised.
 - Privacy: LTI adds PII (sub/email/name, memberships) in Postgres; define retention/access rules with any deployment.
 
 ## Decision log
@@ -183,3 +186,4 @@ Principles:
 - 2026-11-19: Refactored frontend pages around shared components/hooks; added Vitest/jsdom/Testing Library and 61 tests; fixed loading/error states and data-layer count/rating/stats issues.
 - 2026-12-16: Moved local LTI private key out of `rsa.txt` into gitignored `secrets/`; added `.env.example`; moved compose secrets out of the committed file.
 - 2026-12-16: Hardened auth/LTI: JWT `exp`, bootstrap-only admin setup, env-only DB config, exact launch allowlist, required LTI 1.3 version, `azp` check, CSRF cookie + `X-CSRF-Token` middleware on `/api`.
+- 2026-12-23: Added CI + GHCR publish workflows, production frontend build/non-root/healthchecks, nginx `/lti` proxy + forwarded headers, and `podman-compose.prod.yml` for team-server deployment behind a TLS reverse proxy.
