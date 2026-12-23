@@ -21,18 +21,19 @@ APP_BASE_URL = os.getenv("LTI_APP_BASE_URL", os.getenv("APP_BASE_URL", "http://l
 DATABASE_URL = os.getenv("DATABASE_URL")
 KEY_ID = os.getenv("LTI_KEY_ID", "decksterity-key-1")
 SESSION_COOKIE = "decksterity_session"
+CSRF_COOKIE = "decksterity_csrf"
 SESSION_TTL_MINUTES = int(os.getenv("LTI_SESSION_TTL_MINUTES", "60"))
 STATE_TTL_MINUTES = int(os.getenv("LTI_STATE_TTL_MINUTES", "10"))
 COOKIE_SECURE = os.getenv("LTI_COOKIE_SECURE", "false").lower() == "true" or PUBLIC_BASE_URL.startswith("https")
 COOKIE_SAMESITE = "none" if COOKIE_SECURE else "lax"
 
 REGISTRATION = {
-    "issuer": os.getenv("LTI_ISSUER", "https://canvas.instructure.com"),
-    "client_id": os.getenv("LTI_CLIENT_ID", ""),
-    "deployment_id": os.getenv("LTI_DEPLOYMENT_ID", ""),
-    "oidc_auth_url": os.getenv("LTI_OIDC_AUTH_URL", "https://sso.canvaslms.com/api/lti/authorize_redirect"),
-    "token_url": os.getenv("LTI_TOKEN_URL", "https://sso.canvaslms.com/login/oauth2/token"),
-    "jwks_url": os.getenv("LTI_JWKS_URL", "https://sso.canvaslms.com/api/lti/security/jwks"),
+    "issuer": os.getenv("LTI_ISSUER", "https://saltire.lti.app/platform"),
+    "client_id": os.getenv("LTI_CLIENT_ID", "saltire.lti.app"),
+    "deployment_id": os.getenv("LTI_DEPLOYMENT_ID", "cLWwj9cbmkSrCNsckEFBmA"),
+    "oidc_auth_url": os.getenv("LTI_OIDC_AUTH_URL", "https://saltire.lti.app/platform/auth"),
+    "token_url": os.getenv("LTI_TOKEN_URL", "https://saltire.lti.app/platform/token/sff5e0275b663ff047b3ce00a7cdd54d9"),
+    "jwks_url": os.getenv("LTI_JWKS_URL", "https://saltire.lti.app/platform/jwks/sff5e0275b663ff047b3ce00a7cdd54d9"),
 }
 
 
@@ -72,13 +73,38 @@ def public_jwk():
 def get_conn():
     if DATABASE_URL:
         return psycopg2.connect(DATABASE_URL)
+    user = os.getenv("POSTGRES_USER")
+    password = os.getenv("POSTGRES_PASSWORD")
+    if not user or not password:
+        raise RuntimeError("DATABASE_URL or both POSTGRES_USER and POSTGRES_PASSWORD must be set")
     return psycopg2.connect(
-        user="user",
-        password="password",
-        host="localhost",
-        port=5432,
-        dbname="mydb",
+        user=user,
+        password=password,
+        host=os.getenv("POSTGRES_HOST", "localhost"),
+        port=int(os.getenv("POSTGRES_PORT", "5432")),
+        dbname=os.getenv("POSTGRES_DB", "mydb"),
     )
+
+
+def allowed_target_link_uris():
+    raw = os.getenv("LTI_ALLOWED_TARGET_LINK_URIS", "")
+    uris = {item.strip().rstrip("/") for item in raw.split(",") if item.strip()}
+    if not uris:
+        uris = {f"{PUBLIC_BASE_URL}/lti/launch"}
+    return uris
+
+
+def is_allowed_target_link_uri(uri):
+    return isinstance(uri, str) and uri.rstrip("/") in allowed_target_link_uris()
+
+
+def csrf_valid_for_session(request):
+    session = get_session(request)
+    if not session:
+        return True
+    supplied = request.headers.get("x-csrf-token") or ""
+    expected = session.get("csrf_token") or ""
+    return bool(expected) and secrets.compare_digest(supplied, expected)
 
 
 def init_schema():
@@ -404,7 +430,7 @@ def login(
         raise HTTPException(status_code=400, detail="Unknown platform registration")
     if not target_link_uri:
         target_link_uri = f"{PUBLIC_BASE_URL}/lti/launch"
-    if not target_link_uri.startswith(PUBLIC_BASE_URL):
+    if not is_allowed_target_link_uri(target_link_uri):
         raise HTTPException(status_code=400, detail="Invalid target_link_uri")
 
     state, nonce = create_auth_state(registration, target_link_uri)
@@ -435,18 +461,16 @@ def launch(request: Request, id_token: str = Form(...), state: str = Form(...)):
     conn = get_conn()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cursor:
-            cursor.execute("SELECT issuer, client_id, deployment_id, jwks_url FROM lti_platforms WHERE id=%s", (state_row["platform_id"],))
+            cursor.execute(
+                "SELECT issuer, client_id, deployment_id, oidc_auth_url, token_url, jwks_url FROM lti_platforms WHERE id=%s",
+                (state_row["platform_id"],),
+            )
             platform_row = cursor.fetchone()
     finally:
         conn.close()
     if not platform_row:
         raise HTTPException(status_code=400, detail="Unknown platform")
-    registration = {
-        "issuer": platform_row["issuer"],
-        "client_id": platform_row["client_id"],
-        "deployment_id": platform_row["deployment_id"],
-        "jwks_url": platform_row["jwks_url"],
-    }
+    registration = dict(platform_row)
 
     try:
         jwks_client = PyJWKClient(registration["jwks_url"], cache_keys=True)
@@ -465,8 +489,14 @@ def launch(request: Request, id_token: str = Form(...), state: str = Form(...)):
 
     if claims.get("nonce") != state_row["nonce"]:
         raise HTTPException(status_code=401, detail="Invalid nonce")
-    if state_row["target_link_uri"] and claims.get("https://purl.imsglobal.org/spec/lti/claim/target_link_uri"):
-        if claims["https://purl.imsglobal.org/spec/lti/claim/target_link_uri"] != state_row["target_link_uri"]:
+    audience = claims.get("aud")
+    if isinstance(audience, list) and len(audience) > 1 and claims.get("azp") != registration["client_id"]:
+        raise HTTPException(status_code=401, detail="Invalid authorized party")
+    claim_target = claims.get("https://purl.imsglobal.org/spec/lti/claim/target_link_uri")
+    if claim_target:
+        if not is_allowed_target_link_uri(claim_target):
+            raise HTTPException(status_code=401, detail="Invalid target link")
+        if state_row["target_link_uri"] and claim_target != state_row["target_link_uri"]:
             raise HTTPException(status_code=401, detail="Invalid target link")
     deployment_id = claims.get("https://purl.imsglobal.org/spec/lti/claim/deployment_id")
     if registration["deployment_id"] and deployment_id != registration["deployment_id"]:
@@ -475,7 +505,7 @@ def launch(request: Request, id_token: str = Form(...), state: str = Form(...)):
     if message_type not in {"LtiResourceLinkRequest", "LtiDeepLinkingRequest"}:
         raise HTTPException(status_code=401, detail="Unsupported message type")
     version = claims.get("https://purl.imsglobal.org/spec/lti/claim/version")
-    if version not in {None, "1.3.0"}:
+    if version != "1.3.0":
         raise HTTPException(status_code=401, detail="Unsupported LTI version")
     if not claims.get("sub"):
         raise HTTPException(status_code=401, detail="Missing subject")
@@ -483,11 +513,7 @@ def launch(request: Request, id_token: str = Form(...), state: str = Form(...)):
     if not isinstance(context_claim, dict) or not context_claim.get("id"):
         raise HTTPException(status_code=401, detail="Missing context")
 
-    registration_full = {
-        **registration,
-        "oidc_auth_url": REGISTRATION["oidc_auth_url"],
-        "token_url": REGISTRATION["token_url"],
-    }
+    registration_full = registration
     user_id, context_row_id, role = upsert_launch(registration_full, claims)
 
     session_id, csrf_token, expires_at = create_session(user_id, context_row_id)
@@ -496,6 +522,15 @@ def launch(request: Request, id_token: str = Form(...), state: str = Form(...)):
         key=SESSION_COOKIE,
         value=session_id,
         httponly=True,
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
+        max_age=SESSION_TTL_MINUTES * 60,
+        path="/",
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE,
+        value=csrf_token,
+        httponly=False,
         secure=COOKIE_SECURE,
         samesite=COOKIE_SAMESITE,
         max_age=SESSION_TTL_MINUTES * 60,
@@ -518,6 +553,7 @@ def logout(request: Request, response: Response):
             conn.close()
     response = RedirectResponse(APP_BASE_URL, status_code=303)
     response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie(CSRF_COOKIE, path="/")
     return response
 
 

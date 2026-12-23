@@ -1,6 +1,6 @@
 # Canvas LTI 1.3 Integration — Research & Design
 
-Status: **research/design only; nothing implemented.** Researched 2026-11-19 against Canvas/Instructure and 1EdTech documentation. Verify every platform-specific behavior in a Canvas test or beta instance before relying on it.
+Status (2026-12-16): **research/design; Phase 0/1 implemented and security-hardened in `backend/app/lti.py`, not yet verified in Saltire or Canvas.** Researched 2026-11-19 against Canvas/Instructure and 1EdTech documentation. Verify every platform-specific behavior in a Canvas test or beta instance before relying on it. The default registration is Saltire's test platform; progress persistence (Phase 2), NRPS, AGS, Deep Linking, and the full security checklist are not implemented.
 
 Goal: launch Decksterity from a Canvas course, identify the user, distinguish **Student / TA / Professor**, persist each student’s FSRS progress, optionally show a roster to instructors, and optionally pass a summary grade back to the Canvas gradebook.
 
@@ -521,6 +521,8 @@ Do not invent `deck` from untrusted launch URL parameters; resolve the signed `c
 
 Add LTI tables to Postgres. Names are illustrative; align with the final schema and use migrations.
 
+**Actually created today** by `lti.py:init_schema()` at startup (no migrations): `lti_platforms` (issuer, client_id, deployment_id, oidc_auth_url, token_url, jwks_url), `lti_contexts` (no `course_id` yet), `lti_users`, `lti_memberships` (role, `raw_roles` JSONB, status), `lti_auth_states` (state, nonce, platform_id, target_link_uri, expires_at, consumed_at), `lti_sessions` (hashed id, user_id, context_id, csrf_token, expires_at). Still missing: `lti_line_items`, `study_progress`, `review_log`, and the context→local-course mapping. The proposed SQL below is the target, not the current schema.
+
 ```sql
 CREATE TABLE lti_platforms (
   id            BIGSERIAL PRIMARY KEY,
@@ -650,17 +652,9 @@ API rules:
 
 ## 11. FastAPI implementation notes
 
-Add a separate `backend/app/lti.py` router/sub-app and mount it at `/lti`. Do not put LTI into the in-memory `model.py`.
+Implemented as a separate `backend/app/lti.py` router mounted at `/lti` (plus `/api/me`); do not put LTI into the in-memory `model.py`.
 
-Dependencies:
-
-```text
-PyJWT[crypto]
-httpx
-python-multipart
-```
-
-Replace the current `jwt` requirement (which is not the same package) with `PyJWT[crypto]`. FastAPI `Form(...)` requires `python-multipart`.
+Dependencies currently in `backend/requirements.txt`: `PyJWT[crypto]`, `python-multipart`, `psycopg2`. `httpx` is not installed yet (needed for NRPS/AGS token and service calls).
 
 Validation sketch:
 
@@ -693,29 +687,43 @@ Libraries:
 - For this app’s scope, a thin layer (`PyJWT` + `httpx` + a few DB tables) is easier to audit than forcing a framework adapter.
 - If using a library, still implement state/nonce replay protection and the authorization rules yourself.
 
-Configuration (env vars, no secrets committed):
+Configuration (env vars, no secrets committed; see `.env.example`):
 
 | Variable | Purpose |
 | --- | --- |
-| `LTI_PUBLIC_BASE_URL` | Public HTTPS origin, e.g. `https://tool.example.edu` |
-| `LTI_PRIVATE_KEY_PEM` / `LTI_PRIVATE_KEY_PATH` | Tool signing key |
+| `LTI_PUBLIC_BASE_URL` | Public HTTPS origin, e.g. `https://tool.example.edu` (default `http://localhost:8000`) |
+| `LTI_PRIVATE_KEY_PEM` / `LTI_PRIVATE_KEY_PATH` | Tool signing key (local key in gitignored `secrets/lti_private_key.pem`; unset generates an ephemeral key with a warning) |
 | `LTI_KEY_ID` | `kid` for the current key |
-| `LTI_CLIENT_ID` | Canvas developer key client id (per registration) |
-| `LTI_ISSUER` | Expected `iss` (per registration) |
-| `LTI_DEPLOYMENT_ID` | Expected deployment id (per registration) |
-| `LTI_SESSION_SECRET` / `LTI_COOKIE_DOMAIN` | Session/CSRF protection |
-| `DATABASE_URL` | Postgres connection |
-| `APP_BASE_URL` | SPA redirect target after launch |
+| `LTI_CLIENT_ID` | Platform developer key client id (default Saltire `saltire.lti.app`) |
+| `LTI_ISSUER` | Expected `iss` (default `https://saltire.lti.app/platform`) |
+| `LTI_DEPLOYMENT_ID` | Expected deployment id |
+| `LTI_OIDC_AUTH_URL`, `LTI_TOKEN_URL`, `LTI_JWKS_URL` | Platform endpoints for the default registration (additional registrations come from `lti_platforms`) |
+| `LTI_ALLOWED_TARGET_LINK_URIS` | Comma-separated exact allowed `target_link_uri` values (default `<LTI_PUBLIC_BASE_URL>/lti/launch`) |
+| `LTI_SESSION_TTL_MINUTES` / `LTI_STATE_TTL_MINUTES` | Session and OIDC state expiry (defaults 60 / 10) |
+| `LTI_COOKIE_SECURE` | Force `Secure` cookies (otherwise inferred from an https `LTI_PUBLIC_BASE_URL`) |
+| `LTI_APP_BASE_URL` / `APP_BASE_URL` | SPA redirect target after launch/logout (default `http://localhost:3000`) |
+| `DATABASE_URL` (or `POSTGRES_USER` + `POSTGRES_PASSWORD`, optional `POSTGRES_HOST`/`POSTGRES_PORT`/`POSTGRES_DB`) | Postgres connection for LTI tables; no hardcoded fallback |
+
+Implemented endpoints (Phase 0/1): `GET /lti/jwks`, `GET|POST /lti/login`, `POST /lti/launch`, `GET /lti/logout`, `GET /api/me`. Sessions use an HttpOnly `decksterity_session` cookie plus a readable `decksterity_csrf` cookie; mutating `/api/*` requests with a session cookie require `X-CSRF-Token`. Not implemented: `LTI_SESSION_SECRET`/`LTI_COOKIE_DOMAIN` (opaque DB-backed session instead), launch audit logging, NRPS/AGS/Deep Linking, and the remaining hardening checklist items.
 
 Do not log `id_token`, access tokens, client assertions, or private keys. Log claim keys/IDs only when debugging, and never in production.
 
 ## 12. Frontend integration
 
+Current state (2026-12-16):
+
+- `AuthProvider` is a localStorage mock in Vite dev (`import.meta.env.DEV`); in production builds it calls `GET /api/me` once and hydrates only the user. `permissions` and `context` are ignored, and no UI is gated on server permissions.
+- `api.js` attaches the `decksterity_csrf` cookie as `X-CSRF-Token` on mutating requests and `withCredentials: true`. In dev it still uses absolute `http://localhost:8000/api`, bypassing the Vite proxy.
+- `vite.config.js` proxies `/api` and `/lti` to `http://localhost:8000`. `nginx.conf` proxies `/api/` only; `/lti/` is not proxied yet for the container stack.
+- `/lti/logout` exists but is not linked from the UI (`AccountMenu` still links to `/login`).
+
+Target:
+
 - Remove the localStorage mock as the production auth source. After launch, call `GET /api/me` and hydrate the user/role/permissions.
-- Keep `AuthProvider` for dev, but make it consume the real session in production.
+- Keep `AuthProvider` for dev, but make it consume the real session in production (or a dev-only bypass for local LTI testing).
 - Gate authoring/roster/grade-sync UI on server-returned permissions, not on a localStorage role.
 - Do not store Canvas tokens or launch JWTs in the browser.
-- Use same-origin `/api` and `/lti` in production. In Vite dev, add proxy rules for `/api` and `/lti` to `http://localhost:8000` so cookies are first-party.
+- Use same-origin `/api` and `/lti` in production; keep the Vite proxy rules for local dev so cookies are first-party.
 - If embedded in Canvas, set `Content-Security-Policy: frame-ancestors ...` to the allowed Canvas domains; do not send `X-Frame-Options: DENY`.
 - Test the launch in Chrome, Firefox, and Safari. Third-party cookie policy can break the iframe session; decide whether to use partitioned cookies, Canvas platform storage, or a top-level launch.
 
@@ -738,7 +746,9 @@ Do not log `id_token`, access tokens, client assertions, or private keys. Log cl
 
 ## 14. Testing plan
 
-Canvas cannot reach `localhost`. Use a staging HTTPS host or a tunnel (Cloudflare Tunnel, ngrok, etc.) and register that exact URL.
+Current testing state (2026-12-16): the default registration in `lti.py` points at Saltire's test platform (`https://saltire.lti.app/platform`, client `saltire.lti.app`). Only a synthetic signed launch + `/api/me` was exercised (2026-11-20, before the 2026-12-16 hardening). Local end-to-end testing is not wired up yet: `lti.py` needs Postgres (`DATABASE_URL` or `POSTGRES_*`), `run.ps1` does not start it, Vite dev never calls `/api/me`, nginx does not proxy `/lti/`, and there is no mock platform or dev launch bypass. Backend tests do not exist yet.
+
+Canvas cannot reach `localhost`. Use a staging HTTPS host or a tunnel (Cloudflare Tunnel, ngrok, etc.) and register that exact URL. For local-only testing, either run a local mock LTI platform with its own RSA keypair or add an env-gated dev launch endpoint; keep both out of production.
 
 Minimum test course:
 
@@ -765,15 +775,15 @@ Add unit tests with synthetic JWTs for the validation matrix. Do not use product
 
 ## 15. Phased implementation
 
-| Phase | Scope | Acceptance |
-| --- | --- | --- |
-| 0 | Developer key, keypair, JWKS, `/lti/login`, `/lti/launch`, state/nonce | A launch reaches the SPA and `GET /api/me` returns the right `sub`, context, role |
-| 1 | Postgres LTI tables, session cookie, CSRF, launch audit | Teacher/TA/Student launches are distinguishable and survive reload |
-| 2 | Progress persistence keyed by `(platform, sub, card)`; role-based API | Study progress survives restart and is isolated per user |
-| 3 | NRPS roster + role reconciliation | Teacher sees class roster; TA detection verified |
-| 4 | AGS line items/scores | One summary score appears correctly in Canvas |
-| 5 | Deep Linking assignment creation | Assignment + gradebook column created from Canvas |
-| 6 | Hardening, key rotation, browser/iframe tests, retention | Security checklist passes; test matrix green |
+| Phase | Scope | Acceptance | Status |
+| --- | --- | --- | --- |
+| 0 | Developer key, keypair, JWKS, `/lti/login`, `/lti/launch`, state/nonce | A launch reaches the SPA and `GET /api/me` returns the right `sub`, context, role | Implemented (Saltire defaults, hardened 2026-12-16); synthetic launch passed 2026-11-20; not Saltire/Canvas-verified |
+| 1 | Postgres LTI tables, session cookie, CSRF, launch audit | Teacher/TA/Student launches are distinguishable and survive reload | Mostly implemented (tables, hashed sessions, CSRF cookie + header middleware); launch audit not implemented; runtime unverified |
+| 2 | Progress persistence keyed by `(platform, sub, card)`; role-based API | Study progress survives restart and is isolated per user | Not started (cards/reviews still in-memory `/api`) |
+| 3 | NRPS roster + role reconciliation | Teacher sees class roster; TA detection verified | Not started |
+| 4 | AGS line items/scores | One summary score appears correctly in Canvas | Not started |
+| 5 | Deep Linking assignment creation | Assignment + gradebook column created from Canvas | Not started (`LtiDeepLinkingRequest` accepted but unhandled) |
+| 6 | Hardening, key rotation, browser/iframe tests, retention | Security checklist passes; test matrix green | Partial (allowlist, version, azp, CSRF); key rotation, rate limits, iframe tests, retention pending |
 
 Phases 0–2 deliver the user’s core request (“know who is who, save progress”). NRPS/AGS/Deep Linking can follow.
 

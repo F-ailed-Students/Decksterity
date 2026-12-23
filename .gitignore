@@ -1,2 +1,12 @@
 __pycache__/
 *.py[cod]
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.p12
+rsa.txt
