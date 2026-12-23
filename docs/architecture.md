@@ -1,6 +1,6 @@
 # Architecture
 
-Snapshot: 2026-11-20, `main` @ `805cd7e`. This describes the code as it exists, then the intended direction. For bugs and current work see `status.md`.
+Snapshot: 2026-12-16 (working tree; recent security and LTI hardening changes are not yet runtime-verified). This describes the code as it exists, then the intended direction. For bugs and current work see `status.md`.
 
 ## System context
 
@@ -10,38 +10,46 @@ Snapshot: 2026-11-20, `main` @ `805cd7e`. This describes the code as it exists, 
 │ React 19 SPA (Vite build)    │
 │  localStorage: theme, mock   │
 │  auth, dev courses/cards     │
+│  cookies: LTI session (prod) │
 └──────────────┬───────────────┘
                │ HTTP (Axios)
-               │ dev: :8000/api
-               │ prod: same-origin /api (nginx)
-┌──────────────▼───────────────┐        ┌────────────────────┐
-│ FastAPI master app (:8000)   │        │ Postgres 15        │
-│  /api  → model.py            │        │  card_db:5432      │
-│         in-memory FSRS decks │        │  db: mydb          │
-│  /db   → db.py               │───────▶│  DATABASE_URL      │
-│         accounts + cards     │        │  (local fallback)  │
-└──────────────────────────────┘        └────────────────────┘
+               │ dev: :5173, API at :8000/api (localStorage for data)
+               │ prod: same-origin /api and /lti (nginx)
+┌──────────────▼───────────────┐        ┌────────────────────────────┐
+│ FastAPI master app (:8000)   │        │ Postgres 15                │
+│  /api  → model.py            │        │  card_db:5432 (mydb)       │
+│         in-memory FSRS decks │        │  /db: accounts,courses,    │
+│  /lti  → lti.py (Phase 0/1)  │───────▶│       cards                │
+│         + /api/me            │        │  /lti: platforms, contexts,│
+│  /db   → db.py               │        │        users, memberships, │
+│         accounts + cards     │        │        auth_states,sessions│
+└──────────────────────────────┘        └────────────────────────────┘
 ```
 
-There is no LTI integration yet. `lti-canvas.md` is the design for adding one.
+LTI 1.3 Phase 0/1 exists in `backend/app/lti.py` with Saltire defaults as the registration. Progress persistence (Phase 2), NRPS, AGS, and Deep Linking are not implemented. `lti-canvas.md` is the design.
 
 ## Runtime topology
 
 | Mode | Frontend | Backend | Postgres |
 | --- | --- | --- | --- |
-| Vite dev (`npm run dev`) | Vite dev server, default `:5173` | Optional; only needed for prod-style API calls | Optional |
-| Local backend | `npm run dev` | `python main.py` on `:8000` | Needed for `/db` |
-| Compose (verified) | nginx `:3000` → `:80` | `:8000` | `:5432` |
+| Vite dev (`npm run dev`) | Vite dev server, default `:5173` | Optional; only needed for prod-style API/LTI calls | Needed for `/db` and `/lti` |
+| Local backend (`run.ps1` / `python main.py`) | `npm run dev` on `:5173` | `:8000` | Not started by `run.ps1`; needs `DATABASE_URL` or `POSTGRES_*` |
+| Compose (local) | nginx `:3000` → `:80` | `:8000` | `card_db:5432` (`:5432` published) |
+| Compose (server/GHCR) | nginx bound to `127.0.0.1:3000` behind host TLS proxy | internal `card_backend:8000` | internal `card_db:5432` |
 
-The Podman stack builds and runs with `podman compose up --build --force-recreate --detach`; frontend `http://localhost:3000` and `/api` both return 200. CORS remains `allow_origins=["*"]` in `main.py`.
+The local Podman stack builds and runs with `podman compose -f podman-compose.yml up --build --force-recreate --detach` (last verified 2026-11-20, before the 2026-12-16/23 changes). `DECKSTERITY_SECRET_KEY` and `POSTGRES_PASSWORD` are required from `.env`/environment and are not committed. nginx proxies `/api/` and `/lti/` to `card_backend` and forwards `Host`/`X-Real-IP`/`X-Forwarded-For`/`X-Forwarded-Host`/`X-Forwarded-Proto`; runtime re-verification is pending. CORS is limited to `http://localhost:5173` and `http://127.0.0.1:5173`.
+
+GitHub Actions `.github/workflows/publish.yml` builds both Dockerfiles and pushes `ghcr.io/<owner>/<repo>-backend` and `-frontend` on pushes to `main`, `v*` tags, and manual dispatch using `GITHUB_TOKEN` (`packages: write`). `.github/workflows/ci.yml` runs frontend lint/test/build (Node 26), backend compile/import + smoke against Postgres 15, and a container build check. `podman-compose.prod.yml` pulls those GHCR images for the team server: Postgres/backend stay internal, the LTI key is mounted read-only at `/run/secrets/lti_private_key.pem`, and the frontend binds loopback for a TLS-terminating reverse proxy. Workflows and the prod stack have not yet been exercised on GitHub or a server.
 
 ## Backend
 
 ### `backend/app/main.py`
 
-- Creates `master_app` and mounts two complete FastAPI apps at `/db` and `/api` (`main.py:19-20`). Each sub-app has its own OpenAPI schema, models, and error behavior.
-- Runs with `uvicorn.run("main:master_app", host="0.0.0.0", port=8000, reload=True)` only when executed directly; the container uses `uvicorn main:master_app` without reload.
-- Imports `db.py`, which requires `DECKSTERITY_SECRET_KEY` at import time; `model.py` does not.
+- Creates `master_app` and includes `lti_router` at `/lti`, `lti_api_router` at `/api` (`/api/me`), then mounts two complete FastAPI apps at `/db` and `/api` (`main.py`). Each sub-app has its own OpenAPI schema, models, and error behavior.
+- HTTP middleware protects mutating (`POST`/`PUT`/`PATCH`/`DELETE`) requests under `/api/` when the request carries the LTI session cookie: it reloads the session (in a threadpool) and requires `X-CSRF-Token` matching the session's `csrf_token`, returning `403 {"detail":"Invalid CSRF token"}` otherwise. Requests without a session cookie are unaffected.
+- Runs `init_schema()` for `/db` and `/lti` at startup; each catches and prints failures.
+- Runs with `uvicorn.run("main:master_app", host="0.0.0.0", port=8000, reload=True)` when executed directly; the container uses `uvicorn main:master_app` without reload.
+- Imports `db.py`, which requires `DECKSTERITY_SECRET_KEY` at import time; `model.py` and `lti.py` do not.
 
 ### `/api` — `model.py` (prototype)
 
@@ -56,27 +64,36 @@ The Podman stack builds and runs with `podman compose up --build --force-recreat
 
 ### `/db` — `db.py` (intended persistence path)
 
-- Postgres via `psycopg2.pool.SimpleConnectionPool`; pool created lazily per database name. `DATABASE_URL` is used when set (compose points it at `card_db`); local fallback remains hardcoded (`db.py:25,33-48`).
-- Only `mydb` is allowed (`ALLOWED_DATABASES`). Clients choose the DB with `X-Database-Name` (default `mydb`).
-- Auth: email/password login, Argon2 hashing, HS256 JWT with payload `{sub: account_id, role}` and **no expiry** (`db.py:192-198`).
-- Roles: `Student` (1), `Teacher` (2), `GlobalAdmin` (3) (`db.py:145-149`).
-- Assumed schema (not created by code):
-  - `accounts(id, email_address, password, display_name, type)`
-  - `cards(id, created_by, course_id, tag, is_public, front_text, back_text, date_created)`
+- Postgres via `psycopg2.pool.SimpleConnectionPool`; pool created lazily per database name. Connection config is `DATABASE_URL` or `POSTGRES_USER` + `POSTGRES_PASSWORD` (optional `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`); there is no hardcoded credential fallback. Only `mydb` is allowed (`ALLOWED_DATABASES`). Clients choose the DB with `X-Database-Name` (default `mydb`).
+- Auth: email/password login, Argon2 hashing, HS256 JWT with payload `{sub, role, iat, exp}`; lifetime is `JWT_TTL_MINUTES` (default 60); decode requires `exp`, `iat`, `sub`, `role`. No refresh/revocation list.
+- Roles: `Student` (1), `Teacher` (2), `GlobalAdmin` (3).
+- Schema is auto-created at startup by `init_schema()` (creates `accounts`, `courses`, `cards` when missing); not migration-managed.
 - The UI does not call this app. `frontend/src/api.js` points only at `/api`.
 - Endpoint behavior: `/login`, card create/get/delete/promote, admin setup, user create/delete. There is no `/register`, no `/auto-login`, and no course or review endpoint.
-- `POST /users/admin/setup` is unauthenticated by design apology (`db.py:293-302`), and `promote` requires exactly `Teacher`, so `GlobalAdmin` is denied (`db.py:271`).
+- `POST /users/admin/setup` is bootstrap-only: locks `accounts`, returns 403 if any `GlobalAdmin` exists, otherwise creates one. `promote` requires exactly `Teacher`, so `GlobalAdmin` is denied.
+
+### `/lti` — `lti.py` (LTI 1.3 Phase 0/1)
+
+- Registration: env-driven single fallback `REGISTRATION` (defaults are Saltire's test platform: issuer `https://saltire.lti.app/platform`, client_id `saltire.lti.app`, deployment_id `cLWwj9cbmkSrCNsckEFBmA`, plus Saltire OIDC/token/JWKS URLs). Additional platforms stored in `lti_platforms` can be found by `(issuer, client_id)`.
+- Signing key: `LTI_PRIVATE_KEY_PEM` or `LTI_PRIVATE_KEY_PATH`; if both are unset/missing an ephemeral 2048-bit RSA key is generated at import with a warning. `GET /lti/jwks` publishes one public JWK with `kid = LTI_KEY_ID` (single key, no rotation overlap yet).
+- Tables auto-created at startup: `lti_platforms`, `lti_contexts`, `lti_users`, `lti_memberships` (role + `raw_roles` JSONB + status), `lti_auth_states`, `lti_sessions`. No `lti_line_items`, `study_progress`, or `review_log` tables yet; `lti_contexts` has no `course_id` mapping to local courses.
+- `GET|POST /lti/login`: looks up registration by `iss` + `client_id`; validates `target_link_uri` against an exact allowlist (`LTI_ALLOWED_TARGET_LINK_URIS`, default `{LTI_PUBLIC_BASE_URL}/lti/launch`); stores single-use `state` + `nonce` with TTL (`LTI_STATE_TTL_MINUTES`, default 10); redirects 302 to the platform's OIDC auth URL with `scope=openid`, `response_type=id_token`, `response_mode=form_post`, `prompt=none`, optional `login_hint`/`lti_message_hint`.
+- `POST /lti/launch`: consumes state (single-use, expiry), loads platform row (including OIDC/token/JWKS URLs), fetches JWKS from the stored URL, verifies RS256 JWT with audience/issuer and required `exp`,`iat`,`aud`,`iss`,`sub` (leeway 60s); checks `nonce`, `azp` when `aud` is a multi-value list, `target_link_uri` claim (allowlist + matches state), `deployment_id`, `message_type` in `LtiResourceLinkRequest`/`LtiDeepLinkingRequest`, `version == "1.3.0"`, `sub`, `context.id`. Deep Linking is accepted but not handled (just creates a session/redirect). Roles are normalized from context-membership URIs: TA sub-role / standalone TA → `TA`, `Instructor` → `Teacher`, `Learner` → `Student`, otherwise `Student`.
+- Upserts `lti_users`, `lti_contexts`, `lti_memberships`. Creates `lti_sessions` (stores SHA-256 hash of opaque session id, `csrf_token`, expiry; `LTI_SESSION_TTL_MINUTES`, default 60). Sets HttpOnly `decksterity_session` cookie and readable `decksterity_csrf` cookie (`Secure` when `LTI_COOKIE_SECURE` or https `LTI_PUBLIC_BASE_URL`; `SameSite=None` when secure, else `Lax`). Redirects 303 to `LTI_APP_BASE_URL`/`APP_BASE_URL` (default `http://localhost:3000`).
+- `GET /lti/logout`: deletes the session row, clears both cookies, redirects 303 to the app base URL.
+- `GET /api/me`: requires a valid session cookie; returns `authenticated`, `user {id=sub, name, email, role}`, `context {id, label, title}`, and `permissions {canStudy, canAuthor, canViewRoster, canSyncGrades}` (`canStudy` always true; others true for TA/Teacher). No session → 401.
+- No NRPS, AGS, Deep Linking response, roster, or grade-sync endpoints. No audit logging of launches. No CSRF validation on `/lti/launch` beyond state/nonce.
 
 ### Model mismatch
 
-The two sub-apps do not share:
+The two sub-apps do not share models; the LTI tables are separate:
 
 | Concern | `/api` | `/db` |
 | --- | --- | --- |
 | Card fields | `front`, `back`, `subject`, `is_public`, `created_by`, `due`, `stability`, `difficulty` | `front_text`, `back_text`, `tag`, `course_id`, `is_public`, `created_by`, `date_created` |
-| Identity | none | `accounts.id` + JWT |
+| Identity | none (LTI session only via `/api/me`) | `accounts.id` + JWT |
 | Scheduling | FSRS package state | none |
-| Decks/courses | in-memory `Deck` | `courses` table absent; `cards.course_id` assumed |
+| Decks/courses | in-memory `Deck` | `courses` table (auto-created) |
 | Ratings | 1–4 | no review endpoint |
 
 Do not merge these incrementally. Pick `/db` + Postgres as the source of truth, define the review model deliberately, and keep `/api` only as a compatibility shim if needed.
@@ -87,8 +104,8 @@ Do not merge these incrementally. Pick `/db` + Postgres as the source of truth, 
 
 - `main.jsx` renders `App` directly; `App.jsx` mounts `ThemeProvider` and `AuthProvider` once.
 - Providers: `ThemeProvider` (`sr_theme`, `data-theme` on `<html>`) and `AuthProvider` (`sr_account_profile`). Their contexts/hooks live in `ThemeContext.js`/`AuthContext.js` so the provider files export only components.
-- Routes (`App.jsx:19-27`): `/login`, `/`, `/courses/:id`, `/courses/:id/edit`, `/study/:id`, `/404`, fallback redirect.
-- `AccountMenu` is rendered globally, shows the mock user's name when signed in, and always links to `/login`; there is no account/logout page (`AccountMenu.jsx:6-20`).
+- Routes (`App.jsx`): `/login`, `/`, `/courses/:id`, `/courses/:id/edit`, `/study/:id`, `/404`, fallback redirect.
+- `AccountMenu` is rendered globally, shows the mock/current user's name when signed in, and always links to `/login`; there is no UI logout link to `/lti/logout`.
 
 ### Data layer (`store.js`)
 
@@ -109,18 +126,20 @@ Current effective behavior:
 - `getCourseStatistics()` awaits cards in dev, computes `{due,new,reviewedToday}`, and unwraps the Axios response in prod (`store.js:216-229`, `CourseCard.jsx`). Failure falls back to a caught-up card.
 - `fetchStats()` (`store.js:231-257`) feeds `Sidebar`; it is also used by tests.
 
-### Auth
+### Auth and CSRF
 
-- `AuthProvider` is a localStorage mock. `signIn` assigns `Student` if a password was typed, otherwise `Guest`; `signUp` assigns `Member` (`AuthProvider.jsx:41-54`).
-- No backend call, no password check, no token storage. `api.js` reads `localStorage.token`, which nothing writes (`api.js:7-13`).
+- `AuthProvider` is a localStorage mock in Vite dev. `signIn` assigns `Student` if a password was typed, otherwise `Guest`; `signUp` assigns `Member` (`AuthProvider.jsx`).
+- In production builds, `AuthProvider` calls `GET /api/me` and hydrates only `user` (id/name/email/role); `permissions` and `context` are discarded. No backend password login is called and `localStorage.token` is never written.
 - `/db` login exists but is unreachable from the UI.
+- `api.js` uses `withCredentials: true`, attaches `Authorization: Bearer <localStorage.token>` if present, and reads the `decksterity_csrf` cookie to send `X-CSRF-Token` on mutating requests.
+- `vite.config.js` proxies `/api` and `/lti` to `http://localhost:8000`, but `api.js` still hardcodes `http://localhost:8000/api` in dev, so dev requests bypass the proxy.
 
 ### UI behavior
 
 - `Dashboard` fetches courses and renders `CourseCard`s; “Clear all memory” is dev-only and calls `resetData()`.
-- `CourseDetail` fetches courses and cards, shows due/new/total, starts study with a limit. It does not render a card list despite the README description.
-- `Study` uses `useStudySession` to load/queue cards and `StudyHeader`/`StudySummary` for layout; it builds a shuffle of due + new cards and calls `rateCard` per rating. Direct navigation is no longer expected to race the caches, but this was not runtime-tested.
-- `Editor` only adds cards; there is no edit/delete/promote UI. It now has loading/error states and requires both sides before saving.
+- `CourseDetail` fetches courses and cards, shows due/new/total, starts study with a limit. It does not render a card list.
+- `Study` uses `useStudySession` to load/queue cards and `StudyHeader`/`StudySummary` for layout; it builds a shuffle of due + new cards and calls `rateCard` per rating. Direct navigation is not runtime-tested.
+- `Editor` only adds cards; there is no edit/delete/promote UI. It has loading/error states and requires both sides before saving.
 - Shared page UI lives in `PageLayout`, `BackButton`, `CourseHeader`, `CourseStats`, `RatingButtons`, `StudyHeader`, and `StudySummary`.
 - `FlashCard` renders KaTeX via `utils/latex.jsx` and collects an optional typed answer.
 - Styling lives in `index.css` (927 lines, CSS variables, dark/light via `data-theme`); `App.css` is unused.
@@ -148,16 +167,16 @@ Principles:
 3. The SPA calls one API origin. Remove the localhost base URL and mock auth for production.
 4. Keep the seeded dev mode behind `import.meta.env.DEV`; verify the fixed `load()` persistence in a browser before relying on it.
 5. LTI progress is stored in detail locally; gradebook passback is a separate, rate-limited projection (see `lti-canvas.md`).
-6. Add schema migrations (Alembic or plain SQL files) before adding LTI tables. There is no migration tool today.
+6. Add schema migrations (Alembic or plain SQL files) before extending `/db`/LTI tables further; there is no migration tool today.
 
 ## Cross-cutting concerns
 
-- Configuration: only `DECKSTERITY_SECRET_KEY` is read; DB credentials, JWT lifetime, LTI keys, and the public base URL need env config.
-- Security: CORS `*`, no CSRF strategy, no token expiry, no rate limiting, no request-size limits.
+- Configuration: all config is via env vars (see `.env.example`): `DECKSTERITY_SECRET_KEY`, `JWT_TTL_MINUTES`, `DATABASE_URL`/`POSTGRES_*`, `LTI_*`. Local LTI key lives in gitignored `secrets/lti_private_key.pem`.
+- Security: CORS allowlist (localhost 5173), CSRF double-submit header for mutating `/api/*` when an LTI session cookie is present, JWT expiry on `/db`, bootstrap-only admin setup, no rate limiting, no `/api` auth. `/lti/login` uses an exact target-link allowlist; `/lti/launch` validates signature/alg/iss/aud/azp/nonce/deployment/version/message type/target link.
 - Errors: `/api` raises `HTTPException` with `detail`; the frontend often logs and swallows. Standardize one error envelope if the API is rewritten.
 - Observability: `print()` pool logs remain in the backend; frontend course/card debug logs were removed, with `console.error` left on error paths. Do not add PII/token logging.
-- Testing: frontend Vitest/jsdom tests cover logic, dev store, production store mapping, and page/component flows. There is no CI or backend test suite; use FastAPI `TestClient` or curl for backend changes.
-- Privacy: nothing currently stores student data beyond localStorage; LTI/NRPS will add FERPA-relevant PII, so define retention and access rules with the integration.
+- Testing: frontend Vitest/jsdom tests cover logic, dev store, production store mapping, and page/component flows (61 tests; pass on Node 26.15.1, 2026-12-23). CI workflows exist (actions upgraded 2026-12-23 to Node 24 action runtimes, frontend job Node 26) but a green run after the upgrade is unverified; there is still no backend test suite. Use FastAPI `TestClient` (needs `httpx`, not installed) or curl for backend changes. `py_compile` passes on the modified backend files; runtime endpoints not yet re-exercised.
+- Privacy: LTI adds PII (sub/email/name, memberships) in Postgres; define retention/access rules with any deployment.
 
 ## Decision log
 
@@ -165,3 +184,6 @@ Principles:
 - 2026-11-19: Chose LTI 1.3 + LTI Advantage (NRPS/AGS) over LTI 1.1; see `lti-canvas.md`.
 - 2026-11-19: Keep Canvas role detection server-side from signed launch/NRPS only.
 - 2026-11-19: Refactored frontend pages around shared components/hooks; added Vitest/jsdom/Testing Library and 61 tests; fixed loading/error states and data-layer count/rating/stats issues.
+- 2026-12-16: Moved local LTI private key out of `rsa.txt` into gitignored `secrets/`; added `.env.example`; moved compose secrets out of the committed file.
+- 2026-12-16: Hardened auth/LTI: JWT `exp`, bootstrap-only admin setup, env-only DB config, exact launch allowlist, required LTI 1.3 version, `azp` check, CSRF cookie + `X-CSRF-Token` middleware on `/api`.
+- 2026-12-23: Added CI + GHCR publish workflows, production frontend build/non-root/healthchecks, nginx `/lti` proxy + forwarded headers, and `podman-compose.prod.yml` for team-server deployment behind a TLS reverse proxy.

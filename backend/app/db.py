@@ -1,4 +1,5 @@
 import os
+from datetime import datetime, timedelta, timezone
 import jwt
 from fastapi import FastAPI, HTTPException, Header, Depends, Security
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -14,6 +15,7 @@ SECRET_KEY = os.getenv("DECKSTERITY_SECRET_KEY")
 if not SECRET_KEY:
     raise ValueError("FATAL: No DECKSTERITY_SECRET_KEY set in the environment!")
 ALGORITHM = "HS256"
+JWT_TTL_MINUTES = int(os.getenv("JWT_TTL_MINUTES", "60"))
 security = HTTPBearer()
 
 # PH(password hasher)
@@ -22,7 +24,22 @@ ph = PasswordHasher()
 # --- 2. DYNAMIC DATABASE POOL SETUP ---
 connection_pools = {}
 ALLOWED_DATABASES = ["mydb"]
-DATABASE_URL = os.getenv("DATABASE_URL")
+
+def db_connection_params():
+    database_url = os.getenv("DATABASE_URL")
+    if database_url:
+        return {"dsn": database_url}
+    user = os.getenv("POSTGRES_USER")
+    password = os.getenv("POSTGRES_PASSWORD")
+    if not user or not password:
+        raise RuntimeError("DATABASE_URL or both POSTGRES_USER and POSTGRES_PASSWORD must be set")
+    return {
+        "user": user,
+        "password": password,
+        "host": os.getenv("POSTGRES_HOST", "localhost"),
+        "port": int(os.getenv("POSTGRES_PORT", "5432")),
+        "dbname": os.getenv("POSTGRES_DB", "mydb"),
+    }
 
 def get_pool_for_db(db_name: str):
     """Retrieves an existing pool for a database, or creates one if it doesn't exist."""
@@ -31,19 +48,9 @@ def get_pool_for_db(db_name: str):
 
     if db_name not in connection_pools:
         try:
-            if DATABASE_URL:
-                connection_pools[db_name] = psycopg2.pool.SimpleConnectionPool(
-                    1, 20, dsn=DATABASE_URL
-                )
-            else:
-                connection_pools[db_name] = psycopg2.pool.SimpleConnectionPool(
-                    1, 20,
-                    user="user",
-                    password="password",
-                    host="localhost",
-                    port="5432",
-                    database=db_name
-                )
+            connection_pools[db_name] = psycopg2.pool.SimpleConnectionPool(
+                1, 20, **db_connection_params()
+            )
             print(f"Created new connection pool for: {db_name}")
         except Exception as e:
             print(f"Failed to connect to {db_name}: {e}")
@@ -68,7 +75,12 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
     """Dependency to decode the JWT and return the real user's ID and Role."""
     token = credentials.credentials
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(
+            token,
+            SECRET_KEY,
+            algorithms=[ALGORITHM],
+            options={"require": ["exp", "iat", "sub", "role"]},
+        )
         actual_account_id = payload.get("sub")
         role = payload.get("role")
         
@@ -195,9 +207,12 @@ def login(req: LoginRequest, db = Depends(get_db)):
         del user["password"]
 
         # Generate the real JWT with their actual ID and Role
+        now = datetime.now(timezone.utc)
         token_payload = {
             "sub": user["id"],
-            "role": user["type"]
+            "role": user["type"],
+            "iat": now,
+            "exp": now + timedelta(minutes=JWT_TTL_MINUTES),
         }
         real_token = jwt.encode(token_payload, SECRET_KEY, algorithm=ALGORITHM)
         
@@ -298,14 +313,21 @@ def promote_card(
     
 @app.post("/users/admin/setup", summary="Create the initial Global Admin")
 def setup_global_admin(req: UserCreateRequest, db = Depends(get_db)):
-    """
-    WARNING: In a real app, this endpoint should be heavily protected.
-    """
+    """Bootstrap only: allowed only while no GlobalAdmin account exists."""
     try:
+        with db.cursor() as cursor:
+            cursor.execute("LOCK TABLE accounts IN EXCLUSIVE MODE")
+            cursor.execute("SELECT 1 FROM accounts WHERE type = 'GlobalAdmin' LIMIT 1")
+            if cursor.fetchone():
+                db.rollback()
+                raise HTTPException(status_code=403, detail="Global admin already exists")
         admin_user = create_new_user(db, req.email, req.password, req.display_name, "GlobalAdmin")
         return {"message": "Global Admin created", "user": admin_user}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Admin setup failed")
 
 
 @app.post("/users", summary="Create standard users")
@@ -347,3 +369,40 @@ def delete_user_endpoint(
         raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail="An error occurred during deletion.")
+import os
+import psycopg2
+
+def init_schema():
+    conn = psycopg2.connect(**db_connection_params())
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS accounts (
+                    id SERIAL PRIMARY KEY,
+                    email_address TEXT NOT NULL UNIQUE,
+                    password TEXT NOT NULL,
+                    display_name TEXT,
+                    type TEXT NOT NULL DEFAULT 'Student'
+                );
+                CREATE TABLE IF NOT EXISTS courses (
+                    id SERIAL PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    created_by INTEGER REFERENCES accounts(id),
+                    date_created TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                CREATE TABLE IF NOT EXISTS cards (
+                    id SERIAL PRIMARY KEY,
+                    created_by INTEGER REFERENCES accounts(id),
+                    course_id INTEGER,
+                    tag TEXT,
+                    is_public BOOLEAN NOT NULL DEFAULT FALSE,
+                    front_text TEXT NOT NULL,
+                    back_text TEXT NOT NULL,
+                    date_created TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                """
+            )
+        conn.commit()
+    finally:
+        conn.close()

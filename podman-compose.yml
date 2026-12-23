@@ -5,9 +5,9 @@ services:
     image: postgres:15
     container_name: card_db
     environment:
-      POSTGRES_USER: user
-      POSTGRES_PASSWORD: password
-      POSTGRES_DB: mydb
+      POSTGRES_USER: ${POSTGRES_USER:-user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
+      POSTGRES_DB: ${POSTGRES_DB:-mydb}
     ports:
       - "5432:5432"
     volumes:
@@ -19,10 +19,23 @@ services:
     depends_on:
       - card_db
     environment:
-      DATABASE_URL: postgresql://user:password@card_db:5432/mydb
-      DECKSTERITY_SECRET_KEY: "super_secret_key_change_this_in_production"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@card_db:5432/${POSTGRES_DB:-mydb}
+      DECKSTERITY_SECRET_KEY: ${DECKSTERITY_SECRET_KEY:?Set DECKSTERITY_SECRET_KEY in .env (see .env.example)}
+      LTI_PUBLIC_BASE_URL: ${LTI_PUBLIC_BASE_URL:-http://localhost:8000}
+      LTI_APP_BASE_URL: ${LTI_APP_BASE_URL:-http://localhost:3000}
+      LTI_COOKIE_SECURE: ${LTI_COOKIE_SECURE:-false}
+      LTI_KEY_ID: ${LTI_KEY_ID:-decksterity-key-1}
+      LTI_PRIVATE_KEY_PATH: /run/secrets/lti_private_key.pem
+      LTI_ISSUER: ${LTI_ISSUER:-https://saltire.lti.app/platform}
+      LTI_CLIENT_ID: ${LTI_CLIENT_ID:-saltire.lti.app}
+      LTI_DEPLOYMENT_ID: ${LTI_DEPLOYMENT_ID:-cLWwj9cbmkSrCNsckEFBmA}
+      LTI_OIDC_AUTH_URL: ${LTI_OIDC_AUTH_URL:-https://saltire.lti.app/platform/auth}
+      LTI_TOKEN_URL: ${LTI_TOKEN_URL:-https://saltire.lti.app/platform/token/sff5e0275b663ff047b3ce00a7cdd54d9}
+      LTI_JWKS_URL: ${LTI_JWKS_URL:-https://saltire.lti.app/platform/jwks/sff5e0275b663ff047b3ce00a7cdd54d9}
     ports:
       - "8000:8000"
+    volumes:
+      - ./secrets:/run/secrets:ro
 
   card_frontend:
     build: ./frontend
