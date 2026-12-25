@@ -28,19 +28,25 @@ function AnswerReveal({ userAnswer, answer }) {
       </p>
       <div className="flashcard-divider" />
       <div className="flashcard-label">Correct answer</div>
-      <p className="flashcard-text correct-answer-text">{renderText(answer)}</p>
+      <div className="flashcard-text correct-answer-text">{renderText(answer)}</div>
     </div>
   )
 }
 
-export default function FlashCard({ card, onRate }) {
+export default function FlashCard({ card, onRate, disabled = false }) {
   const [showAnswer, setShowAnswer] = useState(false)
   const [userAnswer, setUserAnswer] = useState('')
 
-  function handleRate(rating) {
-    onRate(rating, userAnswer)
-    setShowAnswer(false)
-    setUserAnswer('')
+  async function handleRate(rating) {
+    try {
+      const result = onRate(rating, userAnswer)
+      const ok = result && typeof result.then === 'function' ? await result : result
+      if (ok === false) return
+      setShowAnswer(false)
+      setUserAnswer('')
+    } catch {
+      return
+    }
   }
 
   return (
@@ -48,7 +54,7 @@ export default function FlashCard({ card, onRate }) {
       <div className="flashcard flashcard-narrow">
         <div className="flashcard-front">
           <div className="flashcard-label">Question</div>
-          <p className="flashcard-text">{renderText(card.front)}</p>
+          <div className="flashcard-text">{renderText(card.front)}</div>
 
           {showAnswer ? (
             <AnswerReveal userAnswer={userAnswer} answer={card.back} />
@@ -61,7 +67,7 @@ export default function FlashCard({ card, onRate }) {
           )}
         </div>
 
-        {showAnswer && <RatingButtons onRate={handleRate} />}
+        {showAnswer && <RatingButtons onRate={handleRate} disabled={disabled} />}
       </div>
     </div>
   )

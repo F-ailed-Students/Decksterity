@@ -3,20 +3,34 @@ import { useState, useEffect } from 'react';
 import { Layers } from 'lucide-react';
 
 export default function CourseCard({ course, onDetails, onStudy }) {
-  const [due, setDue] = useState(0);
-  const [newCount, setNewCount] = useState(0);
+  const [stats, setStats] = useState(null);
 
   useEffect(() => {
+    let active = true;
+
     getCourseStatistics(course)
       .then((data) => {
-        setDue(data.due);
-        setNewCount(data.new);
+        if (!active) return;
+        setStats({
+          id: course.id,
+          due: data?.due ?? 0,
+          newCount: data?.new ?? 0,
+        });
       })
       .catch(() => {
-        setDue(0);
-        setNewCount(0);
+        if (!active) return;
+        setStats({ id: course.id, due: 0, newCount: 0 });
       });
+
+    return () => {
+      active = false;
+    };
   }, [course]);
+
+  const loaded = stats?.id === course.id;
+  const due = loaded ? stats.due : 0;
+  const newCount = loaded ? stats.newCount : 0;
+  const caughtUp = loaded && due === 0 && newCount === 0;
 
   return (
     <div className="course-card" style={{ '--accent': course.color }} onClick={() => onDetails(course.id)}>
@@ -28,9 +42,9 @@ export default function CourseCard({ course, onDetails, onStudy }) {
         <h3 className="course-name">{course.name}</h3>
         <p className="course-desc">{course.description}</p>
         <div className="course-badges">
-          {due > 0 && <span className="badge badge-due">{due} due</span>}
-          {newCount > 0 && <span className="badge badge-new">{newCount} new</span>}
-          {due === 0 && newCount === 0 && (
+          {loaded && due > 0 && <span className="badge badge-due">{due} due</span>}
+          {loaded && newCount > 0 && <span className="badge badge-new">{newCount} new</span>}
+          {caughtUp && (
             <span className="badge badge-done">All caught up!</span>
           )}
         </div>
@@ -42,7 +56,7 @@ export default function CourseCard({ course, onDetails, onStudy }) {
           event.stopPropagation();
           onStudy(course.id);
         }}
-        disabled={due === 0 && newCount === 0}
+        disabled={caughtUp}
       >
         Study now
       </button>

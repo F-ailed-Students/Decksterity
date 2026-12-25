@@ -487,7 +487,8 @@ html, body, #root {
   transition: color 0.15s;
 }
 
-.btn-back:hover { color: var(--text); }
+.btn-back:hover:not(:disabled) { color: var(--text); }
+.btn-back:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .course-detail-header {
   display: flex;
@@ -827,8 +828,9 @@ html, body, #root {
   font-family: inherit;
 }
 
-.rate-btn:hover { filter: brightness(0.93); transform: translateY(-2px); }
-.rate-btn:active { transform: translateY(0); }
+.rate-btn:hover:not(:disabled) { filter: brightness(0.93); transform: translateY(-2px); }
+.rate-btn:active:not(:disabled) { transform: translateY(0); }
+.rate-btn:disabled { opacity: 0.6; cursor: default; }
 
 .rate-again { background: rgba(217, 83, 79, 0.1);  color: var(--red);   }
 .rate-hard   { background: rgba(232, 137, 60, 0.1); color: var(--orange); }

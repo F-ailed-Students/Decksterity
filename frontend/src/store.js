@@ -7,15 +7,20 @@ const COURSES_KEY = 'sr_courses';
 const CARDS_KEY = 'sr_cards';
 const IS_DEV = import.meta.env.DEV
 
+function clone(value) {
+  return value == null ? value : JSON.parse(JSON.stringify(value));
+}
+
 function load(key, fallback) {
   if (!IS_DEV) return fallback;
 
   try {
     const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
+    if (raw) return JSON.parse(raw);
   } catch {
-    return fallback;
+    // Ignore malformed or unavailable storage and use fresh seed data.
   }
+  return clone(fallback);
 }
 
 function save(key, value) {
@@ -128,6 +133,7 @@ export function addCard(courseId, front, back) {
       new: true,
     });
     save(CARDS_KEY, cards);
+    cardCache[courseId] = cards.filter((card) => card.courseId === courseId);
     return;
   }
 
@@ -140,7 +146,10 @@ export function addCard(courseId, front, back) {
 
 export function rateCard(courseId, cardId, rating) {
   if (IS_DEV) {
-    dev_rateCard(cardId, rating);
+    const cards = dev_rateCard(cardId, rating);
+    if (cards) {
+      cardCache[courseId] = cards.filter((card) => card.courseId === courseId);
+    }
     return;
   }
 
@@ -159,10 +168,11 @@ function dev_getCards() {
 function dev_rateCard(cardId, rating) {
   const cards = dev_getCards();
   const index = cards.findIndex((card) => card.id === cardId);
-  if (index === -1) return;
+  if (index === -1) return null;
 
   cards[index] = applyRating(cards[index], rating);
   save(CARDS_KEY, cards);
+  return cards;
 }
 
 export function resetData() {
@@ -182,7 +192,7 @@ export async function getCourseStatistics(course) {
 
 export async function fetchStats() {
   if (IS_DEV) {
-    const courses = getCourses() ?? [];
+    const courses = getCourses() ?? (await fetchCourses());
     const statistics = await Promise.all(courses.map(getCourseStatistics));
 
     return statistics.reduce((totals, stats) => ({

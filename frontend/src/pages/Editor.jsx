@@ -14,6 +14,8 @@ export default function Editor() {
   const [error, setError] = useState(null);
   const [newQuestion, setNewQuestion] = useState('');
   const [newAnswer, setNewAnswer] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -42,6 +44,28 @@ export default function Editor() {
     };
   }, [id]);
 
+  async function handleSave() {
+    if (saving) return;
+
+    const front = newQuestion;
+    const back = newAnswer;
+    setSaving(true);
+    setSaveError(null);
+
+    try {
+      const result = addCard(course.id, front, back);
+      if (result && typeof result.then === 'function') {
+        await result;
+      }
+      setNewQuestion('');
+      setNewAnswer('');
+    } catch (err) {
+      setSaveError(err?.message || 'Failed to save card');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   if (!course) {
     return (
       <PageLayout>
@@ -59,6 +83,7 @@ export default function Editor() {
       <BackButton
         label="Back to course details"
         onClick={() => navigate(`/courses/${id}`)}
+        disabled={saving}
       />
       <CourseHeader course={course} />
 
@@ -71,6 +96,7 @@ export default function Editor() {
           value={newQuestion}
           onChange={(e) => setNewQuestion(e.target.value)}
           rows={3}
+          disabled={saving}
         />
 
         <textarea
@@ -79,18 +105,17 @@ export default function Editor() {
           value={newAnswer}
           onChange={(e) => setNewAnswer(e.target.value)}
           rows={5}
+          disabled={saving}
         />
+
+        {saveError && <div className="error-message">⚠ {saveError}</div>}
 
         <button
           className="btn-primary"
-          disabled={!newQuestion.trim() || !newAnswer.trim()}
-          onClick={() => {
-            addCard(course.id, newQuestion, newAnswer);
-            setNewQuestion('');
-            setNewAnswer('');
-          }}
+          disabled={saving || !newQuestion.trim() || !newAnswer.trim()}
+          onClick={handleSave}
         >
-          Save
+          {saving ? 'Saving…' : 'Save'}
         </button>
       </div>
     </PageLayout>

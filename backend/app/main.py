@@ -1,3 +1,5 @@
+import threading
+
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -39,6 +41,53 @@ async def csrf_protect(request: Request, call_next):
     return await call_next(request)
 
 
+_schema_ready = {"db": False, "lti": False}
+_schema_lock = threading.Lock()
+
+
+def ensure_db_schema():
+    if _schema_ready["db"]:
+        return
+    with _schema_lock:
+        if _schema_ready["db"]:
+            return
+        try:
+            init_db_schema()
+            _schema_ready["db"] = True
+        except Exception as exc:
+            print(f"DB schema initialization failed (will retry on demand): {exc}")
+
+
+def ensure_lti_schema():
+    if _schema_ready["lti"]:
+        return
+    with _schema_lock:
+        if _schema_ready["lti"]:
+            return
+        try:
+            init_lti_schema()
+            _schema_ready["lti"] = True
+        except Exception as exc:
+            print(f"LTI schema initialization failed (will retry on demand): {exc}")
+
+
+@master_app.middleware("http")
+async def ensure_schemas(request: Request, call_next):
+    path = request.url.path
+    if path == "/db" or path.startswith("/db/"):
+        if not _schema_ready["db"]:
+            await run_in_threadpool(ensure_db_schema)
+    elif (
+        path == "/lti"
+        or path.startswith("/lti/")
+        or path in ("/api/me", "/api/me/")
+        or (path.startswith("/api/") and request.cookies.get(SESSION_COOKIE))
+    ):
+        if not _schema_ready["lti"]:
+            await run_in_threadpool(ensure_lti_schema)
+    return await call_next(request)
+
+
 # 3. Register LTI API routes before mounting the prototype app so /api/me is reachable.
 master_app.include_router(lti_router, prefix="/lti")
 master_app.include_router(lti_api_router, prefix="/api")
@@ -48,14 +97,8 @@ master_app.mount("/api", model_app)
 
 @master_app.on_event("startup")
 def startup():
-    try:
-        init_db_schema()
-    except Exception as exc:
-        print(f"DB schema initialization skipped: {exc}")
-    try:
-        init_lti_schema()
-    except Exception as exc:
-        print(f"LTI schema initialization skipped: {exc}")
+    ensure_db_schema()
+    ensure_lti_schema()
 
 
 if __name__ == "__main__":

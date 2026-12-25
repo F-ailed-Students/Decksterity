@@ -12,6 +12,28 @@ $frontendDir = Join-Path $root 'frontend'
 $backendDir = Join-Path $root 'backend\app'
 $vitePath = Join-Path $frontendDir 'node_modules\vite\bin\vite.js'
 
+$envFile = Join-Path $root '.env'
+if (Test-Path -LiteralPath $envFile) {
+  foreach ($rawLine in Get-Content -LiteralPath $envFile) {
+    $line = $rawLine.Trim()
+    if (-not $line -or $line.StartsWith('#')) { continue }
+    $separator = $line.IndexOf('=')
+    if ($separator -lt 1) { continue }
+    $name = $line.Substring(0, $separator).Trim().TrimStart([char]0xFEFF)
+    $value = $line.Substring($separator + 1).Trim()
+    if (
+      $value.Length -ge 2 -and
+      (($value.StartsWith('"') -and $value.EndsWith('"')) -or
+       ($value.StartsWith("'") -and $value.EndsWith("'")))
+    ) {
+      $value = $value.Substring(1, $value.Length - 2)
+    }
+    if ($name -and [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($name, 'Process'))) {
+      [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+    }
+  }
+}
+
 function Invoke-Step {
   param(
     [string]$Name,

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from fastapi import FastAPI, HTTPException
 from fsrs import Scheduler, Card, Rating, ReviewLog 
 from typing import Dict, List, Optional
+import re
 import secrets
 
 # enum to represent user types
@@ -104,6 +105,19 @@ class StudyService:
         return updated_card, review_log
 
 
+def _as_utc(value):
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _is_reviewed_today(last_review, now):
+    reviewed = _as_utc(last_review)
+    return reviewed is not None and reviewed.date() == now.date()
+
+
 ## flashcard + deck data structures
 @dataclass
 class Flashcard:
@@ -137,7 +151,7 @@ class Flashcard:
 
     def is_due(self) -> bool:
         """Checks if the card is ready for study."""
-        return self.fsrs_state.due.replace(tzinfo=None) <= datetime.now(tz=None)
+        return _as_utc(self.fsrs_state.due) <= datetime.now(timezone.utc)
 
     def last_reviewed(self):
         return self.fsrs_state.last_review
@@ -154,7 +168,7 @@ class Flashcard:
             "stability": round(self.fsrs_state.stability, 4) 
                 if self.fsrs_state.stability is not None else None,
             "difficulty": round(self.fsrs_state.difficulty, 4)
-                if self.fsrs_state.stability is not None else None
+                if self.fsrs_state.difficulty is not None else None
         }
 
 @dataclass
@@ -165,8 +179,8 @@ class Deck:
 
     def get_due_cards(self) -> List[Flashcard]:
         """Filters cards based on the FSRS 'due' timestamp."""
-        now = datetime.now(tz=None)
-        return [c for c in self.cards if c.fsrs_state.due.replace(tzinfo=None) <= now]
+        now = datetime.now(timezone.utc)
+        return [c for c in self.cards if _as_utc(c.fsrs_state.due) <= now]
     
     def add_card(self, front: str, back: str, subject: Optional[str] = None, 
                  is_public: bool = False, created_by: Optional[AccountPublic] = None):
@@ -232,7 +246,8 @@ def list_decks():
 
 @app.post("/deck_create")
 def create_deck(data: DeckCreate):
-    deck_id = data.name[:8] + '_' + secrets.token_urlsafe(6)
+    prefix = re.sub(r"[^A-Za-z0-9]", "", data.name)[:8] or "deck"
+    deck_id = f"{prefix}_{secrets.token_urlsafe(6)}"
     decks[deck_id] = Deck(deck_id, data.name)
     return {"message": f"Deck {data.name} created, id: {deck_id}"}
 
@@ -271,48 +286,41 @@ def get_statistics() -> Dict[str, int]:
     due_count = 0
     new_count = 0
     reviewed_today_count = 0
-    now = datetime.now(tz=None)
-    
+    now = datetime.now(timezone.utc)
+
     for deck in decks.values():
         for card in deck.cards:
-            
-            # New when last_reviewed is None
-            if card.last_reviewed() is None:
+            last_review = card.last_reviewed()
+            if last_review is None:
                 new_count += 1
-            
-            # Reviewed today is when last_reviewed is today
-            elif card.last_reviewed().replace(tzinfo=None).date() == now.date():
-                reviewed_today_count += 1
-
-            # Due when card is due, with is_due()
             elif card.is_due():
                 due_count += 1
-                
+            if _is_reviewed_today(last_review, now):
+                reviewed_today_count += 1
+
     return {"due": due_count, "new": new_count, "reviewedToday": reviewed_today_count}
 
 
 @app.get("/decks/{deck_id}/stats")
 def get_course_statistics(deck_id: str) -> Dict[str, int]:
+    deck = decks.get(deck_id)
+    if not deck:
+        raise HTTPException(status_code=404, detail="Deck not found")
+
     due_count = 0
     new_count = 0
     reviewed_today_count = 0
-    now = datetime.now(tz=None)
-    
-    deck = decks[deck_id]
+    now = datetime.now(timezone.utc)
+
     for card in deck.cards:
-        # Due when card is due, with is_due()
-        if card.is_due():
-            due_count += 1
-        
-        # New when last_reviewed is None
-        if card.last_reviewed() is None:
+        last_review = card.last_reviewed()
+        if last_review is None:
             new_count += 1
-        
-        # Reviewed today is when last_reviewed is today
-        if card.last_reviewed() is not None \
-        and card.last_reviewed().replace(tzinfo=None).date() == now.date():
+        elif card.is_due():
+            due_count += 1
+        if _is_reviewed_today(last_review, now):
             reviewed_today_count += 1
-                
+
     return {"due": due_count, "new": new_count, "reviewedToday": reviewed_today_count}
 
 
@@ -339,7 +347,7 @@ def edit_card(deck_id: str, card_id: int, data: CardEdit):
     
     # Convert Pydantic model to a dictionary, excluding unset (missing) fields
     # This prevents us from accidentally overwriting fields with 'None' if they weren't included in the PATCH request
-    update_data = data.dict(exclude_unset=True) 
+    update_data = data.model_dump(exclude_unset=True) 
     
     card.update_card(update_data)
     

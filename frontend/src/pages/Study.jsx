@@ -11,9 +11,36 @@ export default function Study() {
   const { dark, toggle } = useTheme();
   const [searchParams] = useSearchParams();
   const limit = parseInt(searchParams.get('limit')) || 20;
-  const { course, queue, index, done, studied, againCount, rate } = useStudySession(id, limit);
+  const {
+    course,
+    queue,
+    index,
+    done,
+    studied,
+    againCount,
+    rate,
+    error,
+    submitting,
+  } = useStudySession(id, limit);
 
-  if (!course) return null;
+  if (!course) {
+    return (
+      <div className="app-shell">
+        <main className="main-content study-main study-centered">
+          {error ? (
+            <>
+              <div className="error-message">⚠ {error}</div>
+              <button type="button" className="btn-back" onClick={() => navigate('/')}>
+                Back to courses
+              </button>
+            </>
+          ) : (
+            <div className="loading-indicator">Loading…</div>
+          )}
+        </main>
+      </div>
+    );
+  }
 
   if (done) {
     return (
@@ -41,8 +68,15 @@ export default function Study() {
           onBack={() => navigate('/')}
         />
 
+        {error && <div className="error-message">⚠ {error}</div>}
+
         {card && (
-          <FlashCard key={card.id + index} card={card} onRate={rate} />
+          <FlashCard
+            key={card.id + index}
+            card={card}
+            onRate={rate}
+            disabled={submitting}
+          />
         )}
       </main>
     </div>

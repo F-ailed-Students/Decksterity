@@ -15,6 +15,7 @@ from fastapi import APIRouter, Form, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from jwt import PyJWKClient
 from psycopg2.extras import RealDictCursor
+from starlette.concurrency import run_in_threadpool
 
 PUBLIC_BASE_URL = os.getenv("LTI_PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/")
 APP_BASE_URL = os.getenv("LTI_APP_BASE_URL", os.getenv("APP_BASE_URL", "http://localhost:3000")).rstrip("/")
@@ -175,16 +176,28 @@ def init_schema():
         conn.close()
 
 
-def find_registration(issuer, client_id):
-    if issuer == REGISTRATION["issuer"] and client_id == REGISTRATION["client_id"]:
+def find_registration(issuer, client_id, deployment_id=None):
+    if (
+        issuer == REGISTRATION["issuer"]
+        and client_id == REGISTRATION["client_id"]
+        and (not deployment_id or deployment_id == REGISTRATION["deployment_id"])
+    ):
         return REGISTRATION
     conn = get_conn()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cursor:
-            cursor.execute(
-                "SELECT issuer, client_id, deployment_id, oidc_auth_url, token_url, jwks_url FROM lti_platforms WHERE issuer=%s AND client_id=%s LIMIT 1",
-                (issuer, client_id),
-            )
+            if deployment_id:
+                cursor.execute(
+                    "SELECT issuer, client_id, deployment_id, oidc_auth_url, token_url, jwks_url "
+                    "FROM lti_platforms WHERE issuer=%s AND client_id=%s AND deployment_id=%s LIMIT 1",
+                    (issuer, client_id, deployment_id),
+                )
+            else:
+                cursor.execute(
+                    "SELECT issuer, client_id, deployment_id, oidc_auth_url, token_url, jwks_url "
+                    "FROM lti_platforms WHERE issuer=%s AND client_id=%s ORDER BY id LIMIT 1",
+                    (issuer, client_id),
+                )
             row = cursor.fetchone()
             if row:
                 return {
@@ -293,7 +306,12 @@ def upsert_launch(registration, claims):
         raise HTTPException(status_code=400, detail="Missing context")
     roles = claims.get("https://purl.imsglobal.org/spec/lti/claim/roles") or []
     role = normalize_role(roles) or "Student"
-    custom = claims.get("https://purl.imsglobal.org/spec/lti/claim/custom") or {}
+    custom = claims.get("https://purl.imsglobal.org/spec/lti/claim/custom")
+    if not isinstance(custom, dict):
+        custom = {}
+    lis = claims.get("https://purl.imsglobal.org/spec/lti/claim/lis")
+    if not isinstance(lis, dict):
+        lis = {}
     conn = get_conn()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cursor:
@@ -311,8 +329,8 @@ def upsert_launch(registration, claims):
                     platform_id,
                     claims["sub"],
                     claims.get("email"),
-                    claims.get("name") or claims.get("https://purl.imsglobal.org/spec/lti/claim/custom", {}).get("canvas_user_id"),
-                    custom.get("canvas_user_id") or claims.get("https://purl.imsglobal.org/spec/lti/claim/lis", {}).get("person_sourcedid"),
+                    claims.get("name") or None,
+                    custom.get("canvas_user_id") or lis.get("person_sourcedid"),
                 ),
             )
             user_id = cursor.fetchone()["id"]
@@ -412,20 +430,28 @@ def jwks():
     return {"keys": [public_jwk()]}
 
 
-@lti_router.get("/login")
-@lti_router.post("/login")
-def login(
-    request: Request,
-    iss: str = None,
-    login_hint: str = None,
-    target_link_uri: str = None,
-    client_id: str = None,
-    lti_deployment_id: str = None,
-    deployment_id: str = None,
-    lti_message_hint: str = None,
-):
+LOGIN_PARAM_KEYS = (
+    "iss",
+    "login_hint",
+    "target_link_uri",
+    "client_id",
+    "lti_deployment_id",
+    "deployment_id",
+    "lti_message_hint",
+)
+
+
+def build_login_redirect(request_params):
+    iss = request_params.get("iss")
+    login_hint = request_params.get("login_hint")
+    target_link_uri = request_params.get("target_link_uri")
+    client_id = request_params.get("client_id")
+    lti_deployment_id = request_params.get("lti_deployment_id")
+    deployment_id = request_params.get("deployment_id")
+    lti_message_hint = request_params.get("lti_message_hint")
     supplied_client_id = client_id or REGISTRATION["client_id"]
-    registration = find_registration(iss, supplied_client_id)
+    requested_deployment = lti_deployment_id or deployment_id
+    registration = find_registration(iss, supplied_client_id, requested_deployment)
     if registration is None:
         raise HTTPException(status_code=400, detail="Unknown platform registration")
     if not target_link_uri:
@@ -448,11 +474,28 @@ def login(
         params["login_hint"] = login_hint
     if lti_message_hint:
         params["lti_message_hint"] = lti_message_hint
-    supplied_deployment = lti_deployment_id or deployment_id or registration["deployment_id"]
+    supplied_deployment = requested_deployment or registration["deployment_id"]
     if supplied_deployment:
         params["lti_deployment_id"] = supplied_deployment
     redirect_url = f"{registration['oidc_auth_url']}?{urlencode(params)}"
     return RedirectResponse(redirect_url, status_code=302)
+
+
+@lti_router.get("/login")
+@lti_router.post("/login")
+async def login(request: Request):
+    request_params = {key: request.query_params.get(key) for key in LOGIN_PARAM_KEYS}
+    if request.method == "POST":
+        try:
+            form = await request.form()
+        except Exception:
+            form = None
+        if form is not None:
+            for key in LOGIN_PARAM_KEYS:
+                value = form.get(key)
+                if isinstance(value, str):
+                    request_params[key] = value
+    return await run_in_threadpool(build_login_redirect, request_params)
 
 
 @lti_router.post("/launch")
@@ -496,7 +539,10 @@ def launch(request: Request, id_token: str = Form(...), state: str = Form(...)):
     if claim_target:
         if not is_allowed_target_link_uri(claim_target):
             raise HTTPException(status_code=401, detail="Invalid target link")
-        if state_row["target_link_uri"] and claim_target != state_row["target_link_uri"]:
+        if (
+            state_row["target_link_uri"]
+            and claim_target.rstrip("/") != state_row["target_link_uri"].rstrip("/")
+        ):
             raise HTTPException(status_code=401, detail="Invalid target link")
     deployment_id = claims.get("https://purl.imsglobal.org/spec/lti/claim/deployment_id")
     if registration["deployment_id"] and deployment_id != registration["deployment_id"]:

@@ -5,7 +5,7 @@ const RATINGS = [
   { value: 3, label: 'Easy', sub: '~7 days', className: 'rate-easy' },
 ]
 
-export default function RatingButtons({ onRate }) {
+export default function RatingButtons({ onRate, disabled = false }) {
   return (
     <div className="rating-buttons">
       {RATINGS.map((rating) => (
@@ -13,6 +13,7 @@ export default function RatingButtons({ onRate }) {
           key={rating.value}
           type="button"
           className={`rate-btn ${rating.className}`}
+          disabled={disabled}
           onClick={() => onRate(rating.value)}
         >
           <span className="rate-label">{rating.label}</span>

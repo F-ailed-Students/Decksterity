@@ -1,5 +1,4 @@
-import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
 import {
   fetchCards,
   fetchCourses,
@@ -10,13 +9,15 @@ import {
 import { buildStudyQueue } from '../logic/scheduling'
 
 export function useStudySession(id, limit) {
-  const navigate = useNavigate()
   const [course, setCourse] = useState(null)
   const [queue, setQueue] = useState([])
   const [index, setIndex] = useState(0)
   const [done, setDone] = useState(false)
   const [studied, setStudied] = useState(0)
   const [againCount, setAgainCount] = useState(0)
+  const [error, setError] = useState(null)
+  const [submitting, setSubmitting] = useState(false)
+  const inFlight = useRef(false)
 
   useEffect(() => {
     let active = true
@@ -29,7 +30,7 @@ export function useStudySession(id, limit) {
 
         const loadedCourse = getCourse(id)
         if (!loadedCourse) {
-          navigate('/')
+          setError('Course not found')
           return
         }
 
@@ -43,7 +44,7 @@ export function useStudySession(id, limit) {
       } catch (err) {
         if (active) {
           console.error(err)
-          navigate('/')
+          setError(err?.message || 'Failed to load study session')
         }
       }
     }
@@ -52,23 +53,50 @@ export function useStudySession(id, limit) {
     return () => {
       active = false
     }
-  }, [id, navigate, limit])
+  }, [id, limit])
 
-  function rate(rating) {
+  async function rate(rating) {
     const card = queue[index]
-    if (!course || !card) return
+    if (!course || !card || inFlight.current) return false
 
-    rateCard(course.id, card.id, rating)
-    setStudied((count) => count + 1)
-    if (rating === 0) setAgainCount((count) => count + 1)
+    inFlight.current = true
+    setSubmitting(true)
+    setError(null)
 
-    const next = index + 1
-    if (next >= queue.length) {
-      setDone(true)
-    } else {
-      setIndex(next)
+    try {
+      const result = rateCard(course.id, card.id, rating)
+      if (result && typeof result.then === 'function') {
+        await result
+      }
+
+      setStudied((count) => count + 1)
+      if (rating === 0) setAgainCount((count) => count + 1)
+
+      const next = index + 1
+      if (next >= queue.length) {
+        setDone(true)
+      } else {
+        setIndex(next)
+      }
+      return true
+    } catch (err) {
+      setError(err?.message || 'Failed to save review')
+      return false
+    } finally {
+      inFlight.current = false
+      setSubmitting(false)
     }
   }
 
-  return { course, queue, index, done, studied, againCount, rate }
+  return {
+    course,
+    queue,
+    index,
+    done,
+    studied,
+    againCount,
+    rate,
+    error,
+    submitting,
+  }
 }

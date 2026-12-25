@@ -1,5 +1,6 @@
 import os
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 import jwt
 from fastapi import FastAPI, HTTPException, Header, Depends, Security
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -17,6 +18,7 @@ if not SECRET_KEY:
 ALGORITHM = "HS256"
 JWT_TTL_MINUTES = int(os.getenv("JWT_TTL_MINUTES", "60"))
 security = HTTPBearer()
+optional_security = HTTPBearer(auto_error=False)
 
 # PH(password hasher)
 ph = PasswordHasher()
@@ -69,11 +71,16 @@ def get_db(x_database_name: str = Header("mydb", description="The target databas
     try:
         yield conn
     finally:
-        target_pool.putconn(conn)
+        try:
+            conn.rollback()
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        target_pool.putconn(conn, close=bool(conn.closed))
 
-def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    """Dependency to decode the JWT and return the real user's ID and Role."""
-    token = credentials.credentials
+def decode_token(token):
     try:
         payload = jwt.decode(
             token,
@@ -81,18 +88,29 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
             algorithms=[ALGORITHM],
             options={"require": ["exp", "iat", "sub", "role"]},
         )
-        actual_account_id = payload.get("sub")
-        role = payload.get("role")
-        
-        if actual_account_id is None or role is None:
+        try:
+            actual_account_id = int(payload.get("sub"))
+        except (TypeError, ValueError):
             raise HTTPException(status_code=401, detail="Invalid token structure")
-            
+        role = payload.get("role")
+        if role is None:
+            raise HTTPException(status_code=401, detail="Invalid token structure")
         return {"id": actual_account_id, "role": role}
-        
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token has expired")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid token")
+
+def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    """Dependency to decode the JWT and return the real user's ID and Role."""
+    return decode_token(credentials.credentials)
+
+def get_optional_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(optional_security),
+):
+    if credentials is None:
+        return None
+    return decode_token(credentials.credentials)
 
 def hash_password(password: str) -> str:
     """Hashes a password using Argon2 (includes automatic salting)"""
@@ -106,18 +124,22 @@ def create_new_user(db_conn, email, plain_password, display_name, role):
         
     hashed_pwd = hash_password(plain_password) 
     
-    with db_conn.cursor(cursor_factory=RealDictCursor) as cursor:
-        cursor.execute(
-            """
-            INSERT INTO accounts (email_address, password, display_name, type)
-            VALUES (%s, %s, %s, %s)
-            RETURNING id, email_address, display_name, type;
-            """,
-            (email, hashed_pwd, display_name, role)
-        )
-        new_user = cursor.fetchone()
-        db_conn.commit()
-        return new_user
+    try:
+        with db_conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                """
+                INSERT INTO accounts (email_address, password, display_name, type)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id, email_address, display_name, type;
+                """,
+                (email, hashed_pwd, display_name, role)
+            )
+            new_user = cursor.fetchone()
+            db_conn.commit()
+            return new_user
+    except Exception:
+        db_conn.rollback()
+        raise
 
 def enforce_deletion_hierarchy(db_conn, target_user_id, requester_role):
     """
@@ -143,7 +165,11 @@ def enforce_deletion_hierarchy(db_conn, target_user_id, requester_role):
             raise PermissionError(f"A {requester_role} cannot delete a {target_role}.")
             
         # 3. If authorized, perform the deletion
+        cursor.execute("UPDATE cards SET created_by = NULL WHERE created_by = %s;", (target_user_id,))
+        cursor.execute("UPDATE courses SET created_by = NULL WHERE created_by = %s;", (target_user_id,))
         cursor.execute("DELETE FROM accounts WHERE id = %s RETURNING id;", (target_user_id,))
+        if cursor.fetchone() is None:
+            raise ValueError("Target user does not exist.")
         db_conn.commit()
         return True
     
@@ -189,12 +215,14 @@ def login(req: LoginRequest, db = Depends(get_db)):
         user = cursor.fetchone()
         
         if not user:
+            db.rollback()
             raise HTTPException(status_code=401, detail="Invalid email or password")
             
         # Verify the password using Argon2
         try:
             ph.verify(user["password"], req.password)
         except VerifyMismatchError:
+            db.rollback()
             raise HTTPException(status_code=401, detail="Invalid email or password")
             
         # Optional: Rehash password if Argon2 parameters have changed
@@ -209,7 +237,7 @@ def login(req: LoginRequest, db = Depends(get_db)):
         # Generate the real JWT with their actual ID and Role
         now = datetime.now(timezone.utc)
         token_payload = {
-            "sub": user["id"],
+            "sub": str(user["id"]),
             "role": user["type"],
             "iat": now,
             "exp": now + timedelta(minutes=JWT_TTL_MINUTES),
@@ -242,7 +270,11 @@ def create_card(
             raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/cards/{card_id}", summary="Get a specific card")
-def get_card(card_id: int, db = Depends(get_db)):
+def get_card(
+    card_id: int,
+    current_user: Optional[dict] = Depends(get_optional_current_user),
+    db = Depends(get_db)
+):
     with db.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute(
             """
@@ -256,6 +288,11 @@ def get_card(card_id: int, db = Depends(get_db)):
         
         if not card:
             raise HTTPException(status_code=404, detail="Card not found")
+        if not card["is_public"]:
+            if current_user is None:
+                raise HTTPException(status_code=401, detail="Authentication required")
+            if current_user["id"] != card["created_by"]:
+                raise HTTPException(status_code=403, detail="You do not have permission to view this card")
             
         return card
 
@@ -306,6 +343,7 @@ def promote_card(
             (card_id,)
         )
         if cursor.rowcount == 0:
+            db.rollback()
             raise HTTPException(status_code=404, detail="Card not found")
             
         db.commit()
@@ -338,16 +376,23 @@ def create_standard_user(
 ):
     requester_role = current_user["role"]
     
-    if req.role == "Teacher" and requester_role != "GlobalAdmin":
-        raise HTTPException(status_code=403, detail="Only Global Admins can create Teachers.")
-    
     if req.role == "GlobalAdmin":
         raise HTTPException(status_code=403, detail="Cannot create Global Admins via this endpoint.")
+    
+    if req.role == "Teacher" and requester_role != "GlobalAdmin":
+        raise HTTPException(status_code=403, detail="Only Global Admins can create Teachers.")
+
+    if requester_role not in {"Teacher", "GlobalAdmin"}:
+        raise HTTPException(status_code=403, detail="Only Teachers and Global Admins can create users.")
+
+    if req.role not in ROLE_HIERARCHY:
+        raise HTTPException(status_code=400, detail="Invalid role provided.")
         
     try:
         new_user = create_new_user(db, req.email, req.password, req.display_name, req.role)
         return {"message": "User created", "user": new_user}
     except Exception as e:
+        db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -364,10 +409,13 @@ def delete_user_endpoint(
         return {"message": f"User {target_user_id} successfully deleted."}
         
     except PermissionError as pe:
+        db.rollback()
         raise HTTPException(status_code=403, detail=str(pe))
     except ValueError as ve:
+        db.rollback()
         raise HTTPException(status_code=404, detail=str(ve))
-    except Exception as e:
+    except Exception:
+        db.rollback()
         raise HTTPException(status_code=500, detail="An error occurred during deletion.")
 import os
 import psycopg2
@@ -388,12 +436,12 @@ def init_schema():
                 CREATE TABLE IF NOT EXISTS courses (
                     id SERIAL PRIMARY KEY,
                     name TEXT NOT NULL,
-                    created_by INTEGER REFERENCES accounts(id),
+                    created_by INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
                     date_created TIMESTAMPTZ NOT NULL DEFAULT now()
                 );
                 CREATE TABLE IF NOT EXISTS cards (
                     id SERIAL PRIMARY KEY,
-                    created_by INTEGER REFERENCES accounts(id),
+                    created_by INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
                     course_id INTEGER,
                     tag TEXT,
                     is_public BOOLEAN NOT NULL DEFAULT FALSE,

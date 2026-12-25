@@ -73,7 +73,7 @@ cd ..
 .\run.ps1 -Tests     # frontend tests, lint, build, backend import check
 ```
 
-`run.ps1` does not start Postgres. The dev frontend uses localStorage and does not call the backend. To exercise `/db` or `/lti` against a host-run backend, start Postgres (e.g. `podman compose up -d card_db`) and set `DATABASE_URL` or `POSTGRES_USER` + `POSTGRES_PASSWORD` (optional `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`). There is no hardcoded fallback credential.
+`run.ps1` loads `.env` into the process environment when present (existing environment variables take precedence) but does not start Postgres. The dev frontend uses localStorage and does not call the backend. To exercise `/db` or `/lti` against a host-run backend, start Postgres (e.g. `podman compose up -d card_db`) and set `DATABASE_URL` or `POSTGRES_USER` + `POSTGRES_PASSWORD` (optional `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`), either in `.env` or in the environment. There is no hardcoded fallback credential.
 
 ## Podman stack (local)
 
