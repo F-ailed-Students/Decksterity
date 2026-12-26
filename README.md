@@ -10,8 +10,8 @@ Spaced-repetition flashcard app using FSRS scheduling: React 19 + Vite SPA, Fast
   - `/api` — in-memory prototype (`model.py`): decks, cards, FSRS review engine, stats; data resets on restart; no auth.
   - `/db` — Postgres accounts/cards (`db.py`): Argon2 passwords, HS256 JWTs with `exp`, role hierarchy; not used by the UI.
   - `/lti` + `/api/me` — LTI 1.3 Phase 0/1 (`lti.py`): JWKS, OIDC login initiation, signed launch validation, user/context/role upsert, session + CSRF cookies, `/api/me`.
-- **Not done yet**: LTI progress persistence per user, NRPS roster, AGS grade passback, Deep Linking, course/deck creation UI, backend test suite, schema migrations. Schemas for `/db` and LTI tables are auto-created at startup. CI and GHCR image publish workflows are defined in `.github/workflows/`; their first GitHub run is still pending.
-- **LTI testing**: default registration is the Saltire test platform; only a synthetic signed launch has been exercised. Not yet verified in Saltire or Canvas. For remote LTI testing, deploy the GHCR images to the team server behind HTTPS (see [Container images and server deployment](#container-images-and-server-deployment-ghcr)).
+- **Not done yet**: LTI progress persistence per user, NRPS roster, AGS grade passback, Deep Linking, course/deck creation UI, backend test suite, schema migrations. Schemas for `/db` and LTI tables are auto-created at startup. CI and container image publish workflows (Docker Hub + GHCR) are defined in `.github/workflows/`; their first GitHub run is still pending.
+- **LTI testing**: default registration is the Saltire test platform; only a synthetic signed launch has been exercised. Not yet verified in Saltire or Canvas. For remote LTI testing, deploy the published images to the team server behind HTTPS (see [Container images and server deployment](#container-images-and-server-deployment)).
 - Details and known issues: [`docs/status.md`](docs/status.md), [`docs/api.md`](docs/api.md), [`docs/architecture.md`](docs/architecture.md), [`docs/lti-canvas.md`](docs/lti-canvas.md). `Specification.txt` is the older aspirational spec.
 
 ## Project structure
@@ -37,9 +37,9 @@ frontend/
   nginx.conf      SPA fallback + /api and /lti proxies
 .github/workflows/
   ci.yml          lint/test/build, backend import + smoke, container build check
-  publish.yml     build and push backend/frontend images to GHCR
+  publish.yml     build and push backend/frontend images to Docker Hub (when configured) and GHCR
 podman-compose.yml
-podman-compose.prod.yml  server stack pulling GHCR images
+podman-compose.prod.yml  server stack pulling registry images (Docker Hub or GHCR)
 run.ps1
 .env.example      env template (copy to .env; never commit .env)
 docs/
@@ -90,16 +90,39 @@ podman compose -f podman-compose.yml up --build --force-recreate --detach
 
 Stop with `podman compose -f podman-compose.yml down`.
 
-## Container images and server deployment (GHCR)
+## Container images and server deployment
 
 GitHub Actions publishes images on pushes to `main`, `v*` tags, and manual dispatch (`.github/workflows/publish.yml`):
 
-- `ghcr.io/<owner>/<repo>-backend`
-- `ghcr.io/<owner>/<repo>-frontend`
+- **Docker Hub** (when repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are set):
 
-Image names use the lowercase `owner/repo`. Tags are the branch/tag name, `sha-<short>`, and `latest` (default branch only). `GITHUB_TOKEN` with `packages: write` is used; no extra registry secret is required. Enable Actions for the repository and ensure workflow package permissions are allowed. If the repository (or package) is private, the server must authenticate to GHCR before pulling, e.g. `podman login ghcr.io` with a token that has `read:packages`.
+  - `docker.io/<dockerhub-user>/<repo>-backend`
+  - `docker.io/<dockerhub-user>/<repo>-frontend`
 
-CI (`.github/workflows/ci.yml`) runs on pushes to `main`, pull requests, and manual dispatch: frontend lint/test/build (Node 26), backend compile/import plus a smoke run against a Postgres 15 service, and a Docker build check for both images. Actions use current Node 24 runtimes (`actions/checkout@v7`, `setup-node@v7`, `setup-python@v7`, and Docker actions v4/v6/v7).
+- **GHCR** (always, using the built-in token):
+
+  - `ghcr.io/<owner>/<repo>-backend`
+  - `ghcr.io/<owner>/<repo>-frontend`
+
+Image names use the lowercase repository name. For Docker Hub, the namespace defaults to `DOCKERHUB_USERNAME`; set the repository variable `DOCKERHUB_NAMESPACE` to push to a Docker Hub organization instead. Tags are the branch/tag name, `sha-<short>`, and `latest` (default branch only). Docker Hub publishing is skipped with a workflow notice when its secrets are missing, while GHCR still publishes. Add `DOCKERHUB_USERNAME` and a Docker Hub access token with Read & Write permissions as `DOCKERHUB_TOKEN` under repository Settings → Secrets and variables → Actions; never commit them. Create the `decksterity-backend` and `decksterity-frontend` repositories on Docker Hub if your account does not auto-create them on first push. `GITHUB_TOKEN` with `packages: write` is used for GHCR. If the package/repository is private, authenticate on the server before pulling (`podman login docker.io` or `podman login ghcr.io`).
+
+The publish workflow only runs on trusted repository events (`push` to `main`/`v*` and `workflow_dispatch`), never on pull requests, so registry secrets are not exposed to fork PRs. Build contexts exclude `.env*`, private keys, local secrets, SQL/DB dumps, editor folders, and logs via `frontend/.dockerignore` and `backend/.dockerignore`; the backend image copies only `app/`, and the frontend image copies only the built `dist/` into nginx.
+
+CI (`.github/workflows/ci.yml`) runs on pushes to `main`, pull requests, and manual dispatch: frontend lint/test/build (Node 26), backend compile/import plus a smoke run against a Postgres 15 service, and a container build check for both images. Actions use current Node 24 runtimes (`actions/checkout@v7`, `setup-node@v7`, `setup-python@v7`, and Docker actions v4/v6/v7).
+
+### Publish manually with Podman
+
+`podman-compose.prod.yml` pulls published images, so push them from CI or build and push them from a workstation:
+
+```bash
+podman login docker.io
+podman build --platform linux/amd64 -t docker.io/<dockerhub-user>/decksterity-backend:latest ./backend
+podman build --platform linux/amd64 -t docker.io/<dockerhub-user>/decksterity-frontend:latest ./frontend
+podman push docker.io/<dockerhub-user>/decksterity-backend:latest
+podman push docker.io/<dockerhub-user>/decksterity-frontend:latest
+```
+
+Use the same lowercase names in `.env` (`IMAGE_PREFIX=docker.io/<dockerhub-user>/decksterity`). Podman-built images are standard OCI/Docker images and can be pulled by Podman or Docker. Build for the server's architecture (`linux/amd64` here); omit `--platform` only when building natively for the target host.
 
 ### Deploy on the team server
 
@@ -107,7 +130,7 @@ CI (`.github/workflows/ci.yml`) runs on pushes to `main`, pull requests, and man
 2. Set server values in `.env`:
 
    ```dotenv
-   GHCR_IMAGE_PREFIX=ghcr.io/your-org/your-repo
+   IMAGE_PREFIX=docker.io/<dockerhub-user>/decksterity
    IMAGE_TAG=latest
    DECKSTERITY_SECRET_KEY=<long random value>
    POSTGRES_PASSWORD=<strong password>
@@ -116,13 +139,14 @@ CI (`.github/workflows/ci.yml`) runs on pushes to `main`, pull requests, and man
    LTI_COOKIE_SECURE=true
    ```
 
-   Put the public HTTPS origin (your domain) in both `LTI_PUBLIC_BASE_URL` and `LTI_APP_BASE_URL`. Keep `LTI_ALLOWED_TARGET_LINK_URIS` unset to default to `<LTI_PUBLIC_BASE_URL>/lti/launch`, or set it if Saltire/Canvas uses a different target link URI.
+   Use `IMAGE_PREFIX=ghcr.io/<owner>/<repo>` instead to pull GHCR images. Put the public HTTPS origin (your domain) in both `LTI_PUBLIC_BASE_URL` and `LTI_APP_BASE_URL`. Keep `LTI_ALLOWED_TARGET_LINK_URIS` unset to default to `<LTI_PUBLIC_BASE_URL>/lti/launch`, or set it if Saltire/Canvas uses a different target link URI.
 
 3. Place a TLS-terminating reverse proxy (Caddy, nginx, Traefik, etc.) in front of the frontend container. `podman-compose.prod.yml` binds the frontend to `127.0.0.1:${FRONTEND_PORT:-3000}` by default; the proxy should send `Host` and `X-Forwarded-Proto: https` to it. Only `/` (SPA, `/api/`, `/lti/`) is served; Postgres and the backend are not published to the host.
 
 4. Pull and start (or update) the stack:
 
    ```bash
+   podman login docker.io   # skip if the image is public and anonymous pulls are acceptable
    podman compose -f podman-compose.prod.yml pull
    podman compose -f podman-compose.prod.yml up -d
    ```
@@ -136,7 +160,7 @@ CI (`.github/workflows/ci.yml`) runs on pushes to `main`, pull requests, and man
 
    `podman-compose.prod.yml` defaults to the Saltire test registration values in `.env.example`; override `LTI_ISSUER`, `LTI_CLIENT_ID`, `LTI_DEPLOYMENT_ID`, `LTI_OIDC_AUTH_URL`, `LTI_TOKEN_URL`, and `LTI_JWKS_URL` in `.env` for another platform. Put the server's `LTI_PRIVATE_KEY_HOST_PATH` in `.env` if the key is not at `./secrets/lti_private_key.pem`.
 
-The production stack passes the LTI secret only as a read-only mount at `/run/secrets/lti_private_key.pem`; `.env` and `secrets/` remain gitignored and are excluded from Docker build contexts.
+The production stack passes the LTI key only as a read-only mount at `/run/secrets/lti_private_key.pem`; `.env` and `secrets/` remain gitignored and are excluded from Docker build contexts. The backend runs as UID `10001`, so the mounted key must be readable by that UID (for example `chown 10001:10001 secrets/lti_private_key.pem` or an equivalent group/ACL on the server copy). On SELinux hosts, relabel the key directory for container access (`chcon -Rt container_file_t secrets/`) or use a `:ro,Z` mount override. The compose file uses no legacy `version` key, so it works with current `podman compose` and Docker Compose v2.
 
 ## Configuration
 
@@ -156,7 +180,7 @@ ENV variables:
 | `LTI_COOKIE_SECURE` | Force `Secure` cookies (otherwise inferred from an https `LTI_PUBLIC_BASE_URL`) |
 | `LTI_ALLOWED_TARGET_LINK_URIS` | Comma-separated exact allowed `target_link_uri` values (default `<LTI_PUBLIC_BASE_URL>/lti/launch`) |
 | `LTI_ISSUER`, `LTI_CLIENT_ID`, `LTI_DEPLOYMENT_ID`, `LTI_OIDC_AUTH_URL`, `LTI_TOKEN_URL`, `LTI_JWKS_URL` | Platform registration (defaults are Saltire's test platform) |
-| `GHCR_IMAGE_PREFIX`, `IMAGE_TAG` | GHCR image prefix (`ghcr.io/<owner>/<repo>`) and tag used by `podman-compose.prod.yml` |
+| `IMAGE_PREFIX`, `IMAGE_TAG` | Registry image prefix (`docker.io/<user>/<repo>` or `ghcr.io/<owner>/<repo>`) and tag used by `podman-compose.prod.yml` |
 | `FRONTEND_BIND`, `FRONTEND_PORT` | Host bind address/port for the production frontend container (defaults `127.0.0.1:3000`) |
 | `LTI_PRIVATE_KEY_HOST_PATH` | Host path to the LTI private key mounted by `podman-compose.prod.yml` |
 

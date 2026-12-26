@@ -1,6 +1,6 @@
 # Architecture
 
-Snapshot: 2026-12-16 (working tree; recent security and LTI hardening changes are not yet runtime-verified). This describes the code as it exists, then the intended direction. For bugs and current work see `status.md`.
+Snapshot: 2026-12-26 (working tree; recent security, LTI, and container-publishing changes are not yet runtime-verified). This describes the code as it exists, then the intended direction. For bugs and current work see `status.md`.
 
 ## System context
 
@@ -35,11 +35,11 @@ LTI 1.3 Phase 0/1 exists in `backend/app/lti.py` with Saltire defaults as the re
 | Vite dev (`npm run dev`) | Vite dev server, default `:5173` | Optional; only needed for prod-style API/LTI calls | Needed for `/db` and `/lti` |
 | Local backend (`run.ps1` / `python main.py`) | `npm run dev` on `:5173` | `:8000` | Not started by `run.ps1`; needs `DATABASE_URL` or `POSTGRES_*` |
 | Compose (local) | nginx `:3000` → `:80` | `:8000` | `card_db:5432` (`:5432` published) |
-| Compose (server/GHCR) | nginx bound to `127.0.0.1:3000` behind host TLS proxy | internal `card_backend:8000` | internal `card_db:5432` |
+| Compose (server images) | nginx bound to `127.0.0.1:3000` behind host TLS proxy | internal `card_backend:8000` | internal `card_db:5432` |
 
 The local Podman stack builds and runs with `podman compose -f podman-compose.yml up --build --force-recreate --detach` (last verified 2026-11-20, before the 2026-12-16/23 changes). `DECKSTERITY_SECRET_KEY` and `POSTGRES_PASSWORD` are required from `.env`/environment and are not committed. nginx proxies `/api/` and `/lti/` to `card_backend` and forwards `Host`/`X-Real-IP`/`X-Forwarded-For`/`X-Forwarded-Host`/`X-Forwarded-Proto`; runtime re-verification is pending. CORS is limited to `http://localhost:5173` and `http://127.0.0.1:5173`.
 
-GitHub Actions `.github/workflows/publish.yml` builds both Dockerfiles and pushes `ghcr.io/<owner>/<repo>-backend` and `-frontend` on pushes to `main`, `v*` tags, and manual dispatch using `GITHUB_TOKEN` (`packages: write`). `.github/workflows/ci.yml` runs frontend lint/test/build (Node 26), backend compile/import + smoke against Postgres 15, and a container build check. `podman-compose.prod.yml` pulls those GHCR images for the team server: Postgres/backend stay internal, the LTI key is mounted read-only at `/run/secrets/lti_private_key.pem`, and the frontend binds loopback for a TLS-terminating reverse proxy. Workflows and the prod stack have not yet been exercised on GitHub or a server.
+GitHub Actions `.github/workflows/publish.yml` builds both Dockerfiles and pushes to Docker Hub (`docker.io/<namespace>/<repo>-backend` / `-frontend`, when `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` repository secrets are set; optional `DOCKERHUB_NAMESPACE` variable) and always to GHCR (`ghcr.io/<owner>/<repo>-backend` / `-frontend`, using `GITHUB_TOKEN` with `packages: write`) on pushes to `main`, `v*` tags, and manual dispatch. `.github/workflows/ci.yml` runs frontend lint/test/build (Node 26), backend compile/import + smoke against Postgres 15, and a container build check. `podman-compose.prod.yml` pulls the published images via `IMAGE_PREFIX` (Docker Hub or GHCR) for the team server: Postgres/backend stay internal, the LTI key is mounted read-only at `/run/secrets/lti_private_key.pem`, and the frontend binds loopback for a TLS-terminating reverse proxy. `frontend/.dockerignore`/`backend/.dockerignore` exclude env files, keys, local secrets, SQL/DB dumps, logs, and editor folders; the backend image copies only `app/`, and the frontend image copies only built `dist/` into nginx. Workflows and the prod stack have not yet been exercised on GitHub or a server.
 
 ## Backend
 
@@ -187,3 +187,4 @@ Principles:
 - 2026-12-16: Moved local LTI private key out of `rsa.txt` into gitignored `secrets/`; added `.env.example`; moved compose secrets out of the committed file.
 - 2026-12-16: Hardened auth/LTI: JWT `exp`, bootstrap-only admin setup, env-only DB config, exact launch allowlist, required LTI 1.3 version, `azp` check, CSRF cookie + `X-CSRF-Token` middleware on `/api`.
 - 2026-12-23: Added CI + GHCR publish workflows, production frontend build/non-root/healthchecks, nginx `/lti` proxy + forwarded headers, and `podman-compose.prod.yml` for team-server deployment behind a TLS reverse proxy.
+- 2026-12-26: Added Docker Hub publishing to `publish.yml` (conditional on `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets; GHCR remains always-on), renamed compose `GHCR_IMAGE_PREFIX` to registry-neutral `IMAGE_PREFIX`, removed the obsolete compose `version` key, made the backend Dockerfile copy only `app/`, and hardened both `.dockerignore` files against env files, keys, secrets, SQL/DB dumps, logs, and editor folders.

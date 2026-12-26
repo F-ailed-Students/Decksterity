@@ -1,23 +1,23 @@
 # Status
 
-**Snapshot:** 2026-12-25 · working tree (uncommitted source-review bug-fix pass; branch `main`) · Last verified 2026-12-23 on Node 26.15.1: 61 Vitest tests pass, frontend lint/build pass, backend syntax compiles. The 2026-12-25 pass is code-only; tests, lint, build, and runtime were intentionally not run yet. LTI Phase 0/1 implemented and hardened with Saltire defaults, smoke-tested only with a synthetic launch; `/db` and LTI schemas auto-created, not migration-managed.
+**Snapshot:** 2026-12-26 · working tree (Docker Hub publishing + build-context hardening; branch `main`) · Last verified 2026-12-26 on Node 26.15.1: 61 Vitest tests pass, frontend lint/build pass, backend syntax/import pass. Compose, workflow runs, and image pulls remain unverified. LTI Phase 0/1 is implemented and hardened with Saltire defaults, smoke-tested only with a synthetic launch; `/db` and LTI schemas auto-created, not migration-managed.
 Update this file whenever work lands. Add a dated line under “Log”, and do not remove unresolved items without exercising the real path.
 
 ## Verified this snapshot
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Frontend lint | `npm run lint` (in `frontend/`) | **Passes** (2026-12-23 on Node 26.15.1) — 0 errors |
-| Frontend build | `npm run build` (in `frontend/`) | **Passes** (2026-12-23 on Node 26.15.1) — 554.30 kB JS (173.44 kB gzip), chunk-size warning |
-| Frontend tests | `npm test` (in `frontend/`) | **Passes** (2026-12-23 on Node 26.15.1) — 17 files, 61 tests. Previously failed to start workers under Node 20.17 (`html-encoding-sniffer`/`@exodus/bytes` `ERR_REQUIRE_ESM`) |
-| Backend syntax | `py -m py_compile main.py db.py lti.py` | **Passes** (2026-12-16) |
-| Backend import | `$env:DECKSTERITY_SECRET_KEY='dev-only'; py -c "import main"` (in `backend/app/`) | Last pass **2026-11-20**; not re-run on 2026-12-16 (`uvicorn` not installed in active Python env) |
+| Frontend lint | `npm run lint` (in `frontend/`) | **Passes** (2026-12-26 on Node 26.15.1) — 0 errors |
+| Frontend build | `npm run build` (in `frontend/`) | **Passes** (2026-12-26 on Node 26.15.1) — 556.37 kB JS (174.03 kB gzip), chunk-size warning |
+| Frontend tests | `npm test` (in `frontend/`) | **Passes** (2026-12-26 on Node 26.15.1) — 17 files, 61 tests. Previously failed to start workers under Node 20.17 (`html-encoding-sniffer`/`@exodus/bytes` `ERR_REQUIRE_ESM`) |
+| Backend syntax | `py -m py_compile main.py db.py lti.py model.py` (in `backend/app/`) | **Passes** (2026-12-26) |
+| Backend import | `$env:DECKSTERITY_SECRET_KEY='dev-only'; py -c "import main"` (in `backend/app/`) | **Passes** (2026-12-26) — warns and uses an ephemeral LTI key because the local key path is unset |
 | Backend runtime / `/db` | curl or TestClient | Passed **2026-11-20** — schema auto-created; admin setup and login 200. Not re-run after JWT expiry/bootstrap/DB-config changes |
 | Compose stack | `podman compose up --build --force-recreate --detach` | Passed **2026-11-20**; now requires `.env` (`DECKSTERITY_SECRET_KEY`, `POSTGRES_PASSWORD`) and needs re-verification |
 | Local runner | `.\run.ps1 -Tests` | Passed **2026-11-20** (61 tests, lint, build, backend import); not re-run 2026-12-16 |
 | LTI Phase 0/1 | synthetic signed launch + `/api/me` | Passed **2026-11-20** for Student/Teacher role mapping and session cookie; hardened 2026-12-16 but not re-tested; not tested in Saltire or Canvas |
-| CI / GHCR publish | `.github/workflows/ci.yml`, `.github/workflows/publish.yml` | Added **2026-12-23**; not yet run on GitHub; no images published or pulled yet |
-| Production compose | `podman compose -f podman-compose.prod.yml config` | Added **2026-12-23**; syntax/render check pending; not deployed on a server |
+| CI / image publish | `.github/workflows/ci.yml`, `.github/workflows/publish.yml` | Added **2026-12-23**; Docker Hub publishing support added **2026-12-26**; not yet run on GitHub; no images published or pulled yet |
+| Production compose | `podman compose -f podman-compose.prod.yml config` | Added **2026-12-23**; `IMAGE_PREFIX`/Docker Hub + no-`version` updates **2026-12-26**; syntax/render check pending; not deployed on a server |
 
 Dev persistence, `addCard`, direct `/study/:id`, and production API mapping are covered by unit/component tests, but the real browser paths are not exercised. `/db` and LTI tables are auto-created at startup; production still lacks migrations.
 
@@ -29,8 +29,8 @@ Dev persistence, `addCard`, direct `/study/:id`, and production API mapping are 
 - `/lti` + `/api/me`: LTI 1.3 Phase 0/1 (JWKS, OIDC login, launch validation, role upsert, session + CSRF cookies, `/api/me`). Defaults to Saltire's test platform. Auto-creates LTI tables.
 - Dev seed data for three medical courses.
 - Podman stack for frontend/backend/Postgres; compose requires `.env` secrets. nginx now proxies both `/api/` and `/lti/` and forwards `X-Forwarded-Proto`/`X-Forwarded-For`; container re-verification pending.
-- CI workflow (frontend lint/test/build on Node 26, backend compile/import + smoke against Postgres 15, container build check) and GHCR publish workflow (`ghcr.io/<owner>/<repo>-backend` / `-frontend`, on `main`/`v*` tags/manual). Actions use current Node 24 runtimes (`checkout@v7`, `setup-node@v7`, `setup-python@v7`, Docker actions v4/v6/v7); green run after the 2026-12-23 upgrade pending.
-- Production compose (`podman-compose.prod.yml`) pulls GHCR images, keeps Postgres/backend internal, mounts the LTI key read-only, and binds the frontend to loopback for a host TLS reverse proxy.
+- CI workflow (frontend lint/test/build on Node 26, backend compile/import + smoke against Postgres 15, container build check) and image publish workflow (Docker Hub `docker.io/<user>/<repo>-backend` / `-frontend` when `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` repo secrets are set, plus GHCR `ghcr.io/<owner>/<repo>-backend` / `-frontend`; on `main`/`v*` tags/manual). Actions use current Node 24 runtimes (`checkout@v7`, `setup-node@v7`, `setup-python@v7`, Docker actions v4/v6/v7); green run after the 2026-12-23 upgrade pending.
+- Production compose (`podman-compose.prod.yml`) pulls images via `IMAGE_PREFIX` (Docker Hub or GHCR), keeps Postgres/backend internal, mounts the LTI key read-only, and binds the frontend to loopback for a host TLS reverse proxy. Docker build contexts exclude env files, keys, local secrets, SQL/DB dumps, logs, and editor folders; the backend image copies only `app/` and the frontend image copies only built `dist/`.
 - Security cleanup: `.env.example`, gitignored `.env`/`secrets/`, local LTI key in `secrets/lti_private_key.pem` (previously untracked `rsa.txt`).
 
 No per-user progress persistence, no course membership UI, no UI persistence in prod beyond `/api` memory, no backend test suite, no migrations, no NRPS/AGS/Deep Linking.
@@ -78,7 +78,7 @@ Severity: P0 = blocks running/security-critical, P1 = core feature broken, P2 = 
 | 30 | LTI `LtiDeepLinkingRequest` passes validation but is not handled (session created + redirect); unknown context roles fall back to `Student` | `lti.py:launch`, `upsert_launch` |
 | 31 | LTI identity is not wired to cards/reviews: decks/cards/reviews still use unauthenticated in-memory `/api`; no per-user progress tables or local course mapping | `lti.py`, `model.py` |
 | 32 | Local LTI testing is incomplete: Vite dev never calls `/api/me` (localStorage/mock auth), `run.ps1` does not start Postgres, and no local synthetic platform/harness exists | `AuthProvider.jsx`, `run.ps1` |
-| 33 | GHCR publish workflow and `podman-compose.prod.yml` are unexercised: no image has been pushed/pulled and no server deployment/TLS reverse proxy has been tested | `.github/workflows/publish.yml`, `podman-compose.prod.yml` |
+| 33 | Image publish workflow (Docker Hub + GHCR) and `podman-compose.prod.yml` are unexercised: no image has been pushed/pulled and no server deployment/TLS reverse proxy has been tested | `.github/workflows/publish.yml`, `podman-compose.prod.yml` |
 
 ### P3 — cleanliness
 
@@ -97,7 +97,7 @@ Claim areas here before parallel work:
 | --- | --- | --- |
 | Project docs (`AGENTS.md`, `docs/*`, `README.md`) | this session | Updated 2026-12-16 to current state |
 | Security hardening | this session | Secrets moved/env-only config, JWT expiry, bootstrap admin, LTI allowlist/azp/version, CSRF middleware; syntax checked, runtime unverified |
-| Infra (compose, nginx, env, CI) | this session | Local compose requires `.env`; nginx `/api` + `/lti` + headers added; production compose + CI/GHCR workflows added 2026-12-23; first Actions run and deployment pending |
+| Infra (compose, nginx, env, CI) | this session | Local compose requires `.env`; nginx `/api` + `/lti` + headers added; production compose + CI/image workflows added 2026-12-23; Docker Hub publish + `IMAGE_PREFIX` + build-context hardening added 2026-12-26; first Actions run and deployment pending |
 | Persistence/auth unification | unclaimed | Not started |
 | Frontend refactor/tests | this session | 61 tests pass on Node 26.15.1 (2026-12-23); lint/build pass; runtime untested |
 | Frontend data layer fixes | this session | Unit/component-tested; runtime untested |
@@ -105,8 +105,8 @@ Claim areas here before parallel work:
 
 ## Next steps (recommended order)
 
-1. **Push and run CI/publish:** push the action-version/Node 26 update and verify the frontend/backend/container jobs pass with no Node 20 runtime warning, then confirm both images appear in GHCR. Add a minimal `pytest` suite with synthetic `id_token`s (roles, bad signature/nonce/state/deployment/target_link/azp/version, CSRF header, JWT expiry, bootstrap admin) and run it against `/db` + LTI tables in Postgres.
-2. **Deploy to the team server:** follow README's GHCR section (`podman-compose.prod.yml`, server `.env`, stable LTI key, TLS reverse proxy on the domain), then verify `/lti/jwks`, `/api/me` 401, and launch URLs through the public HTTPS domain.
+1. **Push and run CI/publish:** push the action-version/Node 26 update and verify the frontend/backend/container jobs pass with no Node 20 runtime warning, then add `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` repository secrets (optional `DOCKERHUB_NAMESPACE` variable) and confirm both images appear on Docker Hub and GHCR. Add a minimal `pytest` suite with synthetic `id_token`s (roles, bad signature/nonce/state/deployment/target_link/azp/version, CSRF header, JWT expiry, bootstrap admin) and run it against `/db` + LTI tables in Postgres.
+2. **Deploy to the team server:** follow README's container section (`podman-compose.prod.yml`, server `.env` with `IMAGE_PREFIX` pointing at Docker Hub or GHCR, stable LTI key, TLS reverse proxy on the domain), then verify `/lti/jwks`, `/api/me` 401, and launch URLs through the public HTTPS domain.
 3. **Verify in Saltire, then Canvas:** set `LTI_PUBLIC_BASE_URL`/`LTI_APP_BASE_URL`, HTTPS + `LTI_COOKIE_SECURE`, test Teacher/TA/Student launches, logout, and state replay.
 4. **Enable local LTI testing:** add a dev-only launch/session bypass (gated by env) and/or local mock platform; let Vite dev consume `/api/me` (or use the production-style build); start Postgres via a `run.ps1` flag or document `podman compose up card_db`; verify container `/lti/` proxy.
 5. **Finish LTI Phase 1/2:** consume `/api/me` permissions/context in the UI and gate routes; persist review state per `(platform, sub, card)`; map contexts to decks/courses.
@@ -140,3 +140,4 @@ Claim areas here before parallel work:
 - **2026-12-23** — Added GitHub Actions workflows (`.github/workflows/ci.yml`: frontend lint/test/build on Node 24, backend compile/import/smoke against Postgres 15, container build check; `.github/workflows/publish.yml`: GHCR publish of `ghcr.io/<owner>/<repo>-backend`/`-frontend` on `main`, `v*` tags, manual dispatch). Frontend image now builds `npm run build` (not debug) with a `/healthz` check; backend image runs non-root with a healthcheck. nginx proxies `/lti/` and forwards `X-Forwarded-Proto`/`X-Forwarded-For`. Added `podman-compose.prod.yml` pulling GHCR images with loopback-only frontend port, internal DB/backend, restart policies, healthchecks, and read-only LTI key mount; `.env.example`, `.dockerignore` secret exclusions, and docs updated. Workflows and prod stack not yet run/pulled.
 - **2026-12-23** — Upgraded GitHub Actions to current majors (`actions/checkout@v7`, `actions/setup-node@v7`, `actions/setup-python@v7`, `docker/setup-buildx-action@v4`, `docker/login-action@v4`, `docker/metadata-action@v6`, `docker/build-push-action@v7`) to clear the Node 20 action-runtime deprecation warning. Set frontend CI and Docker build to Node 26, added `"engines": {"node": ">=26"}` to `frontend/package.json`/lockfile, and updated docs. Verified `npm test` (61 tests), `npm run lint`, and `npm run build` pass on Node 26.15.1 / npm 11.21.3.
 - **2026-12-25** — Source-review bug-fix pass (code-only; tests/lint/build/runtime intentionally not run per user request). Backend: independent UTC-aware stats counts and 404 for missing deck stats, `difficulty` null handling, sanitized deck ids, Pydantic v2 `model_dump()`, JWT `sub` string encoding/decoding and DB connection rollback cleanup, user-creation role checks, private-card read authorization, deletion cleanup/`ON DELETE SET NULL`, lazy retried schema init, LTI POST/query login parsing, deployment-aware registration lookup, guarded `custom`/`lis` claims and `name`-only display name, trailing-slash target comparison. Frontend: safe React-node LaTeX rendering, fresh seed clones, cache updates after dev card add/rate, cold-cache aggregate stats, awaited save/review flows with error/disabled states, study loading/error UI, and `CourseCard` stats loading state. Infra/docs: compose Postgres healthcheck, `run.ps1` `.env` loading, README and `docs/api.md`/`docs/status.md` updates. Pending runtime verification.
+- **2026-12-26** — Docker Hub publishing support: `.github/workflows/publish.yml` pushes to Docker Hub when `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` repo secrets are set (optional `DOCKERHUB_NAMESPACE` variable) while keeping GHCR always-on; compose uses registry-neutral `IMAGE_PREFIX` instead of `GHCR_IMAGE_PREFIX`; `.env.example` and README/docs updated with Docker Hub/Podman publish/deploy instructions. Removed obsolete compose `version` keys, limited backend Docker build copy to `app/`, and hardened `frontend/.dockerignore`/`backend/.dockerignore` for env files, keys, secrets, SQL/DB dumps, logs, and editor folders. Compose/workflow/image runtime checks pending (no Podman/Docker in this environment).

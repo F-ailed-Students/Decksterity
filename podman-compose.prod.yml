@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   card_db:
     image: postgres:15
@@ -17,7 +15,7 @@ services:
       retries: 5
 
   card_backend:
-    image: ${GHCR_IMAGE_PREFIX:?Set GHCR_IMAGE_PREFIX in .env (e.g. ghcr.io/your-org/decksterity)}-backend:${IMAGE_TAG:-latest}
+    image: ${IMAGE_PREFIX:?Set IMAGE_PREFIX in .env (e.g. docker.io/your-dockerhub-user/decksterity)}-backend:${IMAGE_TAG:-latest}
     restart: unless-stopped
     depends_on:
       card_db:
@@ -44,7 +42,7 @@ services:
       - ${LTI_PRIVATE_KEY_HOST_PATH:-./secrets/lti_private_key.pem}:/run/secrets/lti_private_key.pem:ro
 
   card_frontend:
-    image: ${GHCR_IMAGE_PREFIX:?Set GHCR_IMAGE_PREFIX in .env (e.g. ghcr.io/your-org/decksterity)}-frontend:${IMAGE_TAG:-latest}
+    image: ${IMAGE_PREFIX:?Set IMAGE_PREFIX in .env (e.g. docker.io/your-dockerhub-user/decksterity)}-frontend:${IMAGE_TAG:-latest}
     restart: unless-stopped
     depends_on:
       card_backend:
